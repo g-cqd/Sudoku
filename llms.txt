@@ -1,0 +1,7 @@
+# Sudoku
+
+> Minimalist 9×9 Sudoku compiled from al to WebAssembly.
+
+## Pages
+
+- [Sudoku](https://g-cqd.github.io/Sudoku/index.md): Minimalist 9×9 Sudoku powered by al WebAssembly.

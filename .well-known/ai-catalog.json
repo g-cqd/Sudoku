@@ -1,0 +1,40 @@
+{
+  "entries" : [
+    {
+      "displayName" : "Sudoku MCP Server",
+      "identifier" : "urn:air:g-cqd.github.io:mcp:site",
+      "representativeQueries" : [
+        "list all public pages on Sudoku",
+        "search content on Sudoku",
+        "read a page from Sudoku as Markdown"
+      ],
+      "type" : "application/mcp-server-card+json",
+      "url" : "https://g-cqd.github.io/Sudoku/.well-known/mcp/server-card.json"
+    },
+    {
+      "displayName" : "Sudoku Site API",
+      "identifier" : "urn:air:g-cqd.github.io:api:site",
+      "representativeQueries" : [
+        "fetch the machine-readable page index for Sudoku",
+        "check the status endpoint for Sudoku"
+      ],
+      "type" : "application/openapi+json",
+      "url" : "https://g-cqd.github.io/Sudoku/api/openapi.json"
+    },
+    {
+      "displayName" : "Sudoku Markdown Index",
+      "identifier" : "urn:air:g-cqd.github.io:docs:llms",
+      "representativeQueries" : [
+        "get an overview and table of contents for Sudoku",
+        "find Markdown links for every page on Sudoku"
+      ],
+      "type" : "text/markdown; profile=\"urn:air:agent-skills\"",
+      "url" : "https://g-cqd.github.io/Sudoku/llms.txt"
+    }
+  ],
+  "host" : {
+    "displayName" : "Sudoku",
+    "identifier" : "did:web:g-cqd.github.io"
+  },
+  "specVersion" : "1.0"
+}

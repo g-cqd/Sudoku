@@ -1,0 +1,196 @@
+proven mod aemi.sudoku.board
+
+/// Deterministic SplitMix64 PRNG (zero global state, bit-identical across native & wasm32).
+pub struct SplitMix64 {
+    pub fun step(_ state: u64) -> u64
+    spec { effects no_alloc, no_recursion } {
+        state +% 0x9E3779B97F4A7C15
+    }
+
+    pub fun mix(_ state: u64) -> u64
+    spec { effects no_alloc, no_recursion } {
+        let z1: u64 = (state ^ (state >> 30)) *% 0xBF58476D1CE4E5B9
+        let z2: u64 = (z1 ^ (z1 >> 27)) *% 0x94D049BB133111EB
+        z2 ^ (z2 >> 31)
+    }
+}
+
+/// Formally verified 9×9 Sudoku bitmask & constraint primitives.
+pub struct SudokuBoard {
+    /// Returns the 3×3 box index (`0..8`) for `(row, col)`.
+    pub fun box_index(row: usize, col: usize) -> usize
+    spec {
+        effects no_alloc, no_recursion
+        requires row < 9 && col < 9
+        ensures  result < 9
+    } {
+        (row / 3) * 3 + (col / 3)
+    }
+
+    /// Maps digit `1..9` to bit `1 << digit` (`0` for empty cell `0`).
+    pub fun digit_bit(_ digit: u8) -> u16
+    spec {
+        effects no_alloc, no_recursion
+        requires digit <= 9
+        ensures  result <= 0x0200
+    } {
+        digit == 0 ? 0 : ((1 as u16) << (digit as u16))
+    }
+
+    /// Counts active candidate bits in `mask` across digits `1..9` (branchless, FormalSAT-proven `<= 9`).
+    pub fun popcount9(_ mask: u16) -> u32
+    spec {
+        effects no_alloc, no_recursion
+        ensures result <= 9
+    } {
+        let m: u32 = mask as u32
+        let lo: u32 = ((m >> 1) & 1) + ((m >> 2) & 1) + ((m >> 3) & 1)
+        let mid: u32 = ((m >> 4) & 1) + ((m >> 5) & 1) + ((m >> 6) & 1)
+        let hi: u32 = ((m >> 7) & 1) + ((m >> 8) & 1) + ((m >> 9) & 1)
+        lo + mid + hi
+    }
+
+    /// Returns `true` iff cell `pos` is empty (`0`) or has no duplicate in its row, column, or 3×3 box.
+    pub fun check_cell(_ grid: Span<u8>, pos: usize) -> bool
+    spec {
+        effects no_alloc, no_recursion
+        requires grid.count >= 81 && pos < 81
+    } {
+        let val: u8 = grid[pos]
+        if val == 0 { return true }
+        if val > 9 { return false }
+        let row: usize = pos / 9
+        let col: usize = pos % 9
+        for i in 0..9 {
+            let r_idx: usize = row * 9 + i
+            if r_idx != pos && grid[r_idx] == val { return false }
+            let c_idx: usize = i * 9 + col
+            if c_idx != pos && grid[c_idx] == val { return false }
+        }
+        let br: usize = (row / 3) * 3
+        let bc: usize = (col / 3) * 3
+        for dr in 0..3 {
+            for dc in 0..3 {
+                let b_idx: usize = (br + dr) * 9 + (bc + dc)
+                if b_idx != pos && grid[b_idx] == val { return false }
+            }
+        }
+        true
+    }
+
+    /// Writes `flags[i] = 1` for every cell `i` that conflicts with a peer, `0` otherwise.
+    /// Returns the total number of conflicting cells (`0..81`).
+    pub fun conflict_mask(_ grid: Span<u8>, mut flags: Span<u8>) -> u32
+    spec {
+        effects no_alloc, no_recursion
+        requires grid.count >= 81 && flags.count >= 81
+    } {
+        var conflicts: u32 = 0
+        for pos in 0..81 {
+            if SudokuBoard.check_cell(grid, pos: pos) {
+                flags[pos] = 0
+            } else {
+                flags[pos] = 1
+                conflicts += 1
+            }
+        }
+        conflicts
+    }
+
+    fun check_lines(_ grid: Span<u8>) -> bool
+    spec {
+        effects no_alloc, no_recursion
+        requires grid.count >= 81
+    } {
+        for r in 0..9 {
+            var rm: u16 = 0
+            var cm: u16 = 0
+            for c in 0..9 {
+                let rv: u8 = grid[r * 9 + c]
+                let cv: u8 = grid[c * 9 + r]
+                if rv == 0 || rv > 9 || cv == 0 || cv > 9 { return false }
+                rm |= SudokuBoard.digit_bit(rv)
+                cm |= SudokuBoard.digit_bit(cv)
+            }
+            if rm != 0x03FE || cm != 0x03FE { return false }
+        }
+        true
+    }
+
+    fun check_boxes(_ grid: Span<u8>) -> bool
+    spec {
+        effects no_alloc, no_recursion
+        requires grid.count >= 81
+    } {
+        for b in 0..9 {
+            let br: usize = (b / 3) * 3
+            let bc: usize = (b % 3) * 3
+            var bm: u16 = 0
+            for dr in 0..3 {
+                for dc in 0..3 {
+                    let bv: u8 = grid[(br + dr) * 9 + (bc + dc)]
+                    if bv == 0 || bv > 9 { return false }
+                    bm |= SudokuBoard.digit_bit(bv)
+                }
+            }
+            if bm != 0x03FE { return false }
+        }
+        true
+    }
+
+    /// Returns `true` iff all 81 cells hold `1..9` and every row, column, and 3×3 box contains all 9 digits.
+    pub fun is_solved(_ grid: Span<u8>) -> bool
+    spec {
+        effects no_alloc, no_recursion
+        requires grid.count >= 81
+    } {
+        SudokuBoard.check_lines(grid) && SudokuBoard.check_boxes(grid)
+    }
+}
+
+pub fun sudoku_check_cell(_ grid: Span<u8>, pos: usize) -> bool
+spec {
+    effects no_alloc, no_recursion
+    requires grid.count >= 81 && pos < 81
+} { SudokuBoard.check_cell(grid, pos: pos) }
+
+pub fun sudoku_conflict_mask(_ grid: Span<u8>, mut flags: Span<u8>) -> u32
+spec {
+    effects no_alloc, no_recursion
+    requires grid.count >= 81 && flags.count >= 81
+} { SudokuBoard.conflict_mask(grid, mut flags) }
+
+pub fun sudoku_is_solved(_ grid: Span<u8>) -> bool
+spec {
+    effects no_alloc, no_recursion
+    requires grid.count >= 81
+} { SudokuBoard.is_solved(grid) }
+
+suite "FormalSAT-Proven SudokuBoard Invariants" {
+    test "valid completed grid passes is_solved and has zero conflicts" {
+        var g: Span<u8> = [
+            5, 3, 4, 6, 7, 8, 9, 1, 2,
+            6, 7, 2, 1, 9, 5, 3, 4, 8,
+            1, 9, 8, 3, 4, 2, 5, 6, 7,
+            8, 5, 9, 7, 6, 1, 4, 2, 3,
+            4, 2, 6, 8, 5, 3, 7, 9, 1,
+            7, 1, 3, 9, 2, 4, 8, 5, 6,
+            9, 6, 1, 5, 3, 7, 2, 8, 4,
+            2, 8, 7, 4, 1, 9, 6, 3, 5,
+            3, 4, 5, 2, 8, 6, 1, 7, 9
+        ]
+        var flags = Span<u8>(capacity: 81)
+        let c0: u32 = sudoku_conflict_mask(g, mut flags)
+        let solved0: bool = sudoku_is_solved(g)
+
+        // Introduce a box-only conflict in top-right box (row 0 col 6 = 9 -> set row 1 col 7 = 9 too)
+        g[16] = 9
+        let bad_box: bool = !sudoku_check_cell(g, pos: 16)
+        let solved1: bool = sudoku_is_solved(g)
+        let c1: u32 = sudoku_conflict_mask(g, mut flags)
+
+        solved0 && c0 == 0 && bad_box && !solved1 && c1 >= 2 && flags[16] == 1 && flags[6] == 1
+            && SudokuBoard.box_index(row: 1, col: 7) == 2
+            && SudokuBoard.popcount9(0x03FE) == 9
+    }
+}

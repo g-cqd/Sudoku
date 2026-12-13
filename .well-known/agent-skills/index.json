@@ -1,0 +1,12 @@
+{
+  "$schema" : "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+  "skills" : [
+    {
+      "description" : "Read pages from Sudoku as Markdown or query its read-only MCP endpoint.",
+      "digest" : "sha256:55ddb2aaf53c925013c9c94674226071f214bd4aa2faab5d595a9fd535f04ecf",
+      "name" : "site-guide",
+      "type" : "skill-md",
+      "url" : "https://g-cqd.github.io/Sudoku/.well-known/agent-skills/site-guide/SKILL.md"
+    }
+  ]
+}

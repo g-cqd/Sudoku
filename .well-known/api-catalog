@@ -1,0 +1,25 @@
+{
+  "linkset" : [
+    {
+      "anchor" : "https://g-cqd.github.io/Sudoku/api/",
+      "service-desc" : [
+        {
+          "href" : "https://g-cqd.github.io/Sudoku/api/openapi.json",
+          "type" : "application/openapi+json"
+        }
+      ],
+      "service-doc" : [
+        {
+          "href" : "https://g-cqd.github.io/Sudoku/llms.txt",
+          "type" : "text/plain"
+        }
+      ],
+      "status" : [
+        {
+          "href" : "https://g-cqd.github.io/Sudoku/api/status.json",
+          "type" : "application/json"
+        }
+      ]
+    }
+  ]
+}

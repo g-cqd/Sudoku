@@ -1,0 +1,15 @@
+{
+  "baseURL" : "https://g-cqd.github.io/Sudoku",
+  "host" : "g-cqd.github.io",
+  "pages" : [
+    {
+      "description" : "Minimalist 9×9 Sudoku powered by al WebAssembly.",
+      "markdownPath" : "/index.md",
+      "markdownUrl" : "https://g-cqd.github.io/Sudoku/index.md",
+      "path" : "/",
+      "title" : "Sudoku",
+      "url" : "https://g-cqd.github.io/Sudoku/"
+    }
+  ],
+  "site" : "Sudoku"
+}
