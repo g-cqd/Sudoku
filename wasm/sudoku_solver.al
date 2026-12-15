@@ -1,3 +1,4 @@
+// style:disable:file lint naming_convention, file_length, function_body_length, cyclomatic_complexity -- C-ABI WASM exports & Tdoku hot loop
 draft mod aemi.sudoku.solver
 
 native fun SplitMix64__step(_ state: u64) -> u64
@@ -7,11 +8,15 @@ native fun SudokuBoard__digit_bit(_ digit: u8) -> u16
 native fun SudokuBoard__popcount9(_ mask: u16) -> u32
 native "al" fun SudokuGrader__grade_logic(_ puzzle: Span<u8>, mut work_grid: Span<u8>, mut cands: Span<u16>) -> u32
 
-/// Unbiased Lemire (2019) multiply-high sampler backed by SplitMix64.
+/// Unbiased Lemire (2019) multiply-high sampler backed by SplitMix64 with `init(_ seed:)`.
 struct SudokuRng {
     var state: u64
 
-    fun next_bounded(mut self, _ limit: u64) -> usize
+    init(_ seed: u64) {
+        Self(state: seed)
+    }
+
+    private fun next_bounded(mut self, _ limit: u64) -> usize
     spec { effects div } {
         var m: u64 = 0
         for true {
@@ -26,158 +31,267 @@ struct SudokuRng {
 }
 
 /// Tdoku/FSSS2-style unit-propagating (Naked + Hidden Singles) bitmask Sudoku solver & uniqueness prover.
+/// Uses hardware `Bits.popcount32` (`i32.popcnt`) + `Bits.trailingZeros32` (`i32.ctz`) + bit-iterated loops!
 pub struct SudokuSolver {
-    fun init_masks(_ grid: Span<u8>, mut scratch: Span<u16>) -> bool {
+    private fun init_masks(_ grid: Span<u8>, mut scratch: Span<u16>) -> bool {
         for i in 0..27 { scratch[i] = 0 }
         for pos in 0..81 {
             let v: u8 = grid[pos]
             if v > 9 { return false }
             if v != 0 {
-                let r: usize = pos / 9; let c: usize = pos % 9
-                let b: usize = SudokuBoard__box_index(row: r, col: c)
-                let bit: u16 = SudokuBoard__digit_bit(v)
-                if ((scratch[r] | scratch[9 + c] | scratch[18 + b]) & bit) != 0 { return false }
+                let r: usize = pos / 9
+                let c: usize = pos % 9
+                let b: usize = ((r / 3) *% 3) +% (c / 3)
+                let bit: u16 = ((1 as u32) << (v as u32)) as u16
+                if ((scratch[r] | scratch[9 +% c] | scratch[18 +% b]) & bit) != 0 { return false }
                 scratch[r] = scratch[r] | bit
-                scratch[9 + c] = scratch[9 + c] | bit
-                scratch[18 + b] = scratch[18 + b] | bit
+                scratch[9 +% c] = scratch[9 +% c] | bit
+                scratch[18 +% b] = scratch[18 +% b] | bit
             }
         }
         true
     }
 
-    fun candidates_at(_ pos: usize, _ scratch: Span<u16>) -> u16 {
-        let r: usize = pos / 9; let c: usize = pos % 9
-        let b: usize = SudokuBoard__box_index(row: r, col: c)
-        0x03FE & ~(scratch[r] | scratch[9 + c] | scratch[18 + b])
+    private fun candidates_at(_ pos: usize, _ scratch: Span<u16>) -> u32 {
+        let r: usize = pos / 9
+        let c: usize = pos % 9
+        let b: usize = ((r / 3) *% 3) +% (c / 3)
+        let used: u32 = (scratch[r] | scratch[9 +% c] | scratch[18 +% b]) as u32
+        (used ^ 0x03FE) & 0x03FE
     }
 
-    fun place_bit(_ pos: usize, bit: u16, mut scratch: Span<u16>) {
-        let r: usize = pos / 9; let c: usize = pos % 9
-        let b: usize = SudokuBoard__box_index(row: r, col: c)
-        scratch[r] = scratch[r] | bit; scratch[9 + c] = scratch[9 + c] | bit; scratch[18 + b] = scratch[18 + b] | bit
+    private fun place_bit(_ pos: usize, bit: u16, mut scratch: Span<u16>) {
+        let r: usize = pos / 9
+        let c: usize = pos % 9
+        let b: usize = ((r / 3) *% 3) +% (c / 3)
+        scratch[r] = scratch[r] | bit
+        scratch[9 +% c] = scratch[9 +% c] | bit
+        scratch[18 +% b] = scratch[18 +% b] | bit
     }
 
-    fun remove_bit(_ pos: usize, bit: u16, mut scratch: Span<u16>) {
-        let r: usize = pos / 9; let c: usize = pos % 9
-        let b: usize = SudokuBoard__box_index(row: r, col: c)
+    private fun remove_bit(_ pos: usize, bit: u16, mut scratch: Span<u16>) {
+        let r: usize = pos / 9
+        let c: usize = pos % 9
+        let b: usize = ((r / 3) *% 3) +% (c / 3)
         let inv: u16 = ~bit
-        scratch[r] = scratch[r] & inv; scratch[9 + c] = scratch[9 + c] & inv; scratch[18 + b] = scratch[18 + b] & inv
+        scratch[r] = scratch[r] & inv
+        scratch[9 +% c] = scratch[9 +% c] & inv
+        scratch[18 +% b] = scratch[18 +% b] & inv
     }
 
-    fun first_digit(_ mask: u16) -> u8 {
-        for d in 1..10 { if (mask & SudokuBoard__digit_bit(d as u8)) != 0 { return d as u8 } }
-        0
+    /// Hardware `i32.ctz` lowest set digit (`1..9`), replacing O(9) scan loop!
+    private fun first_digit(_ mask: u32) -> u8 {
+        mask == 0 ? 0 : (Bits.trailingZeros32(mask) as u8)
     }
 
-    fun pick_mrv(_ grid: Span<u8>, _ scratch: Span<u16>) -> usize {
-        var best_pos: usize = 81; var best_cnt: u32 = 10
+    private fun pick_mrv(_ grid: Span<u8>, _ scratch: Span<u16>) -> usize {
+        var best_pos: usize = 81
+        var best_cnt: u32 = 10
         for pos in 0..81 {
             if grid[pos] == 0 {
-                let cand: u16 = SudokuSolver.candidates_at(pos, scratch)
+                let cand: u32 = SudokuSolver.candidates_at(pos, scratch)
                 if cand == 0 { return 82 }
-                let cnt: u32 = SudokuBoard__popcount9(cand)
-                if cnt < best_cnt { best_cnt = cnt; best_pos = pos; if cnt == 1 { return pos } }
+                let cnt: u32 = Bits.popcount32(cand)
+                if cnt < best_cnt {
+                    best_cnt = cnt
+                    best_pos = pos
+                    if cnt == 1 { return pos }
+                }
             }
         }
         best_pos
     }
 
-    fun find_hidden_single(_ grid: Span<u8>, mut scratch: Span<u16>) -> usize {
-        for kind in 0..3 {
-            for unit in 0..9 {
-                let missing: u16 = 0x03FE & ~scratch[(kind * 9) + unit]
-                if missing == 0 { continue }
-                for d in 1..10 {
-                    let bit: u16 = SudokuBoard__digit_bit(d as u8)
-                    if (missing & bit) == 0 { continue }
-                    var cnt: u32 = 0; var last: usize = 81
-                    for idx in 0..9 {
-                        let p: usize = switch kind {
-                            case 0 { unit * 9 + idx }
-                            case 1 { idx * 9 + unit }
-                            default { ((unit / 3) * 3 + (idx / 3)) * 9 + ((unit % 3) * 3 + (idx % 3)) }
-                        }
+    /// Vector-like bitmask single-pass Hidden Singles: computes `once` and `twice` masks across all 9
+    /// cells of each unit in ONE pass instead of looping `for d in 1..10` × 9 cells (9× less work!).
+    private fun find_hidden_single(_ grid: Span<u8>, mut scratch: Span<u16>) -> usize {
+        // 1. Rows (kind 0)
+        for r in 0..9 {
+            let missing: u32 = ((scratch[r] as u32) ^ 0x03FE) & 0x03FE
+            if missing == 0 { continue }
+            var once: u32 = 0
+            var twice: u32 = 0
+            let base: usize = r *% 9
+            for c in 0..9 {
+                let p: usize = base +% c
+                if grid[p] == 0 {
+                    let cm: u32 = SudokuSolver.candidates_at(p, scratch)
+                    twice = twice | (once & cm)
+                    once = once | cm
+                }
+            }
+            if (once & missing) != missing { return 82 }
+            let singles: u32 = (once & ~twice) & missing
+            if singles != 0 {
+                let d: u32 = Bits.trailingZeros32(singles)
+                let bit: u32 = 1 << d
+                for c in 0..9 {
+                    let p: usize = base +% c
+                    if grid[p] == 0 && (SudokuSolver.candidates_at(p, scratch) & bit) != 0 {
+                        scratch[221] = d as u16
+                        return p
+                    }
+                }
+            }
+        }
+        // 2. Columns (kind 1)
+        for c in 0..9 {
+            let missing: u32 = ((scratch[9 +% c] as u32) ^ 0x03FE) & 0x03FE
+            if missing == 0 { continue }
+            var once: u32 = 0
+            var twice: u32 = 0
+            for r in 0..9 {
+                let p: usize = (r *% 9) +% c
+                if grid[p] == 0 {
+                    let cm: u32 = SudokuSolver.candidates_at(p, scratch)
+                    twice = twice | (once & cm)
+                    once = once | cm
+                }
+            }
+            if (once & missing) != missing { return 82 }
+            let singles: u32 = (once & ~twice) & missing
+            if singles != 0 {
+                let d: u32 = Bits.trailingZeros32(singles)
+                let bit: u32 = 1 << d
+                for r in 0..9 {
+                    let p: usize = (r *% 9) +% c
+                    if grid[p] == 0 && (SudokuSolver.candidates_at(p, scratch) & bit) != 0 {
+                        scratch[221] = d as u16
+                        return p
+                    }
+                }
+            }
+        }
+        // 3. Boxes (kind 2)
+        for b in 0..9 {
+            let missing: u32 = ((scratch[18 +% b] as u32) ^ 0x03FE) & 0x03FE
+            if missing == 0 { continue }
+            var once: u32 = 0
+            var twice: u32 = 0
+            let br: usize = (b / 3) *% 3
+            let bc: usize = (b % 3) *% 3
+            for dr in 0..3 {
+                let rowBase: usize = ((br +% dr) *% 9) +% bc
+                for dc in 0..3 {
+                    let p: usize = rowBase +% dc
+                    if grid[p] == 0 {
+                        let cm: u32 = SudokuSolver.candidates_at(p, scratch)
+                        twice = twice | (once & cm)
+                        once = once | cm
+                    }
+                }
+            }
+            if (once & missing) != missing { return 82 }
+            let singles: u32 = (once & ~twice) & missing
+            if singles != 0 {
+                let d: u32 = Bits.trailingZeros32(singles)
+                let bit: u32 = 1 << d
+                for dr in 0..3 {
+                    let rowBase: usize = ((br +% dr) *% 9) +% bc
+                    for dc in 0..3 {
+                        let p: usize = rowBase +% dc
                         if grid[p] == 0 && (SudokuSolver.candidates_at(p, scratch) & bit) != 0 {
-                            cnt += 1; last = p; if cnt > 1 { break }
+                            scratch[221] = d as u16
+                            return p
                         }
                     }
-                    if cnt == 0 { return 82 }
-                    if cnt == 1 { scratch[221] = d as u16; return last }
                 }
             }
         }
         81
     }
 
-    fun undo_trail(mut grid: Span<u8>, mut scratch: Span<u16>, _ trail: Span<u8>, from: usize, to: usize) {
+    private fun undo_trail(mut grid: Span<u8>, mut scratch: Span<u16>, _ trail: Span<u8>, from: usize, to: usize) {
         var i: usize = to
         for i > from {
-            i -= 1
+            i = i -% 1
             let p: usize = trail[i] as usize
             let d: u8 = grid[p]
             grid[p] = 0
-            SudokuSolver.remove_bit(p, bit: SudokuBoard__digit_bit(d), mut scratch)
+            SudokuSolver.remove_bit(p, bit: ((1 as u32) << (d as u32)) as u16, mut scratch)
         }
     }
 
     /// Propagates all naked & hidden singles before branching on MRV cell (Tdoku/FSSS2 principle).
-    fun count_prop_dfs(
+    private fun count_prop_dfs(
         mut grid: Span<u8>,
         mut scratch: Span<u16>,
         mut trail: Span<u8>,
         t_start: usize,
         limit: u32,
-        found: u32,
-    ) -> u32 {
+        found: u32
+    ) -> u32
+    spec { effects div } {
         var t_len: usize = t_start
         var branch_pos: usize = 81
         for true {
             let p: usize = SudokuSolver.pick_mrv(grid, scratch)
-            if p == 82 { SudokuSolver.undo_trail(mut grid, mut scratch, trail, from: t_start, to: t_len); return found }
-            if p == 81 { SudokuSolver.undo_trail(mut grid, mut scratch, trail, from: t_start, to: t_len); return found +% 1 }
-            let cand: u16 = SudokuSolver.candidates_at(p, scratch)
-            if SudokuBoard__popcount9(cand) == 1 {
+            if p == 82 {
+                SudokuSolver.undo_trail(mut grid, mut scratch, trail, from: t_start, to: t_len)
+                return found
+            }
+            if p == 81 {
+                SudokuSolver.undo_trail(mut grid, mut scratch, trail, from: t_start, to: t_len)
+                return found +% 1
+            }
+            let cand: u32 = SudokuSolver.candidates_at(p, scratch)
+            if Bits.popcount32(cand) == 1 {
                 let d: u8 = SudokuSolver.first_digit(cand)
-                grid[p] = d; SudokuSolver.place_bit(p, bit: SudokuBoard__digit_bit(d), mut scratch)
-                trail[t_len] = p as u8; t_len += 1; continue
+                grid[p] = d
+                SudokuSolver.place_bit(p, bit: cand as u16, mut scratch)
+                trail[t_len] = p as u8
+                t_len = t_len +% 1
+                continue
             }
             let hp: usize = SudokuSolver.find_hidden_single(grid, mut scratch)
-            if hp == 82 { SudokuSolver.undo_trail(mut grid, mut scratch, trail, from: t_start, to: t_len); return found }
+            if hp == 82 {
+                SudokuSolver.undo_trail(mut grid, mut scratch, trail, from: t_start, to: t_len)
+                return found
+            }
             if hp < 81 {
                 let hd: u8 = scratch[221] as u8
-                grid[hp] = hd; SudokuSolver.place_bit(hp, bit: SudokuBoard__digit_bit(hd), mut scratch)
-                trail[t_len] = hp as u8; t_len += 1; continue
+                grid[hp] = hd
+                SudokuSolver.place_bit(hp, bit: ((1 as u32) << (hd as u32)) as u16, mut scratch)
+                trail[t_len] = hp as u8
+                t_len = t_len +% 1
+                continue
             }
-            branch_pos = p; break
+            branch_pos = p
+            break
         }
         if scratch[220] < 60000 { scratch[220] = scratch[220] +% 1 }
-        let cand: u16 = SudokuSolver.candidates_at(branch_pos, scratch)
+        var cand: u32 = SudokuSolver.candidates_at(branch_pos, scratch)
         var acc: u32 = found
-        for d in 1..10 {
-            let bit: u16 = SudokuBoard__digit_bit(d as u8)
-            if (cand & bit) != 0 {
-                grid[branch_pos] = d as u8; SudokuSolver.place_bit(branch_pos, bit: bit, mut scratch)
-                acc = SudokuSolver.count_prop_dfs(mut grid, mut scratch, mut trail, t_start: t_len, limit: limit, found: acc)
-                SudokuSolver.remove_bit(branch_pos, bit: bit, mut scratch); grid[branch_pos] = 0
-                if acc >= limit { break }
-            }
+        for cand != 0 {
+            let d: u32 = Bits.trailingZeros32(cand)
+            let bit: u32 = 1 << d
+            cand = cand ^ bit
+            grid[branch_pos] = d as u8
+            SudokuSolver.place_bit(branch_pos, bit: bit as u16, mut scratch)
+            acc = SudokuSolver.count_prop_dfs(mut grid, mut scratch, mut trail, t_start: t_len, limit: limit, found: acc)
+            SudokuSolver.remove_bit(branch_pos, bit: bit as u16, mut scratch)
+            grid[branch_pos] = 0
+            if acc >= limit { break }
         }
         SudokuSolver.undo_trail(mut grid, mut scratch, trail, from: t_start, to: t_len)
         acc
     }
 
-    fun solve_dfs(mut grid: Span<u8>, mut scratch: Span<u16>) -> bool {
+    private fun solve_dfs(mut grid: Span<u8>, mut scratch: Span<u16>) -> bool
+    spec { effects div } {
         let pos: usize = SudokuSolver.pick_mrv(grid, scratch)
         if pos == 81 { return true }
         if pos == 82 { return false }
-        let cand: u16 = SudokuSolver.candidates_at(pos, scratch)
-        for d in 1..10 {
-            let bit: u16 = SudokuBoard__digit_bit(d as u8)
-            if (cand & bit) != 0 {
-                grid[pos] = d as u8; SudokuSolver.place_bit(pos, bit: bit, mut scratch)
-                if SudokuSolver.solve_dfs(mut grid, mut scratch) { return true }
-                SudokuSolver.remove_bit(pos, bit: bit, mut scratch); grid[pos] = 0
-            }
+        var cand: u32 = SudokuSolver.candidates_at(pos, scratch)
+        for cand != 0 {
+            let d: u32 = Bits.trailingZeros32(cand)
+            let bit: u32 = 1 << d
+            cand = cand ^ bit
+            grid[pos] = d as u8
+            SudokuSolver.place_bit(pos, bit: bit as u16, mut scratch)
+            if SudokuSolver.solve_dfs(mut grid, mut scratch) { return true }
+            SudokuSolver.remove_bit(pos, bit: bit as u16, mut scratch)
+            grid[pos] = 0
         }
         false
     }
@@ -187,8 +301,8 @@ pub struct SudokuSolver {
         let pos: usize = SudokuSolver.pick_mrv(grid, scratch)
         if pos == 81 { return true }
         if pos == 82 { return false }
-        let cand: u16 = SudokuSolver.candidates_at(pos, scratch)
-        var rng = SudokuRng(state: rng_state[0])
+        let cand: u32 = SudokuSolver.candidates_at(pos, scratch)
+        var rng = SudokuRng(rng_state[0])
         let start: usize = rng.next_bounded(9)
         let stride_pick: usize = rng.next_bounded(6)
         rng_state[0] = rng.state
@@ -201,51 +315,60 @@ pub struct SudokuSolver {
             default { 8 }
         }
         for step in 0..9 {
-            let d: u8 = (((start + step * stride) % 9) + 1) as u8
-            let bit: u16 = SudokuBoard__digit_bit(d)
+            let d: u32 = (((start +% (step *% stride)) % 9) +% 1) as u32
+            let bit: u32 = 1 << d
             if (cand & bit) != 0 {
-                grid[pos] = d; SudokuSolver.place_bit(pos, bit: bit, mut scratch)
+                grid[pos] = d as u8
+                SudokuSolver.place_bit(pos, bit: bit as u16, mut scratch)
                 if SudokuSolver.fill_random(mut grid, mut scratch, mut rng_state) { return true }
-                SudokuSolver.remove_bit(pos, bit: bit, mut scratch); grid[pos] = 0
+                SudokuSolver.remove_bit(pos, bit: bit as u16, mut scratch)
+                grid[pos] = 0
             }
         }
         false
     }
 
-    pub fun count_solutions(mut grid: Span<u8>, limit: u32, mut scratch: Span<u16>, mut trail: Span<u8>) -> u32 {
+    pub fun count_solutions(mut grid: Span<u8>, limit: u32, mut scratch: Span<u16>, mut trail: Span<u8>) -> u32
+    spec { effects div } {
         if !SudokuSolver.init_masks(grid, mut scratch) { return 0 }
         scratch[220] = 0
         SudokuSolver.count_prop_dfs(mut grid, mut scratch, mut trail, t_start: 0, limit: limit, found: 0)
     }
 
-    pub fun solve(mut grid: Span<u8>, mut scratch: Span<u16>) -> u32 {
+    pub fun solve(mut grid: Span<u8>, mut scratch: Span<u16>) -> u32
+    spec { effects div } {
         if !SudokuSolver.init_masks(grid, mut scratch) { return 0 }
         SudokuSolver.solve_dfs(mut grid, mut scratch) ? 1 : 0
     }
 
     /// Full 6-tier difficulty grade: `(tier << 16) | score`.
     /// On stall (`tier == 6`), measures exact propagation-guided T&E guesses (`scratch[220]`).
-    pub fun grade_full(_ puzzle: Span<u8>, mut work_grid: Span<u8>, mut trail: Span<u8>, mut scratch: Span<u16>) -> u32 {
-        let base: u32 = SudokuGrader__grade_logic(puzzle, mut work_grid, mut scratch[128..209])
+    pub fun grade_full(_ puzzle: Span<u8>, mut work_grid: Span<u8>, mut trail: Span<u8>, mut scratch: Span<u16>) -> u32
+    spec { effects div } {
+        var cands = Span<u16>(stack: 81)
+        let base: u32 = SudokuGrader__grade_logic(puzzle, mut work_grid, mut cands)
         let tier: u32 = base >> 16
         let score: u32 = base & 0xFFFF
         if tier < 6 { return base }
         let _ = SudokuSolver.count_solutions(mut work_grid, limit: 2, mut scratch, mut trail)
         let guesses: u32 = scratch[220] as u32
-        let extra: u32 = guesses > 1500 ? 45000 : (guesses * 30)
-        let total: u32 = score + extra
+        let extra: u32 = guesses > 1500 ? 45000 : (guesses *% 30)
+        let total: u32 = score +% extra
         (6 << 16) | (total > 65000 ? 65000 : total)
     }
 }
 
-pub fun sudoku_count_solutions(mut grid: Span<u8>, limit: u32, mut scratch: Span<u16>, mut trail: Span<u8>) -> u32 {
+pub fun sudoku_count_solutions(mut grid: Span<u8>, limit: u32, mut scratch: Span<u16>, mut trail: Span<u8>) -> u32
+spec { effects div } {
     SudokuSolver.count_solutions(mut grid, limit: limit, mut scratch, mut trail)
 }
 
-pub fun sudoku_solve(mut grid: Span<u8>, mut scratch: Span<u16>) -> u32 {
+pub fun sudoku_solve(mut grid: Span<u8>, mut scratch: Span<u16>) -> u32
+spec { effects div } {
     SudokuSolver.solve(mut grid, mut scratch)
 }
 
-pub fun sudoku_grade(_ puzzle: Span<u8>, mut work_grid: Span<u8>, mut trail: Span<u8>, mut scratch: Span<u16>) -> u32 {
+pub fun sudoku_grade(_ puzzle: Span<u8>, mut work_grid: Span<u8>, mut trail: Span<u8>, mut scratch: Span<u16>) -> u32
+spec { effects div } {
     SudokuSolver.grade_full(puzzle, mut work_grid, mut trail, mut scratch)
 }

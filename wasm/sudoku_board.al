@@ -1,7 +1,15 @@
+// style:disable:file lint naming_convention, file_length -- C-ABI export names match sudoku-app.js
 proven mod aemi.sudoku.board
 
-/// Deterministic SplitMix64 PRNG (zero global state, bit-identical across native & wasm32).
+/// Deterministic SplitMix64 PRNG with `init(_ seed:)` constructor and `mut self` stepping.
 pub struct SplitMix64 {
+    pub var state: u64
+
+    pub init(_ seed: u64)
+    spec { effects no_alloc, no_recursion } {
+        Self(state: seed == 0 ? 0x9E3779B97F4A7C15 : seed)
+    }
+
     pub fun step(_ state: u64) -> u64
     spec { effects no_alloc, no_recursion } {
         state +% 0x9E3779B97F4A7C15
@@ -12,6 +20,37 @@ pub struct SplitMix64 {
         let z1: u64 = (state ^ (state >> 30)) *% 0xBF58476D1CE4E5B9
         let z2: u64 = (z1 ^ (z1 >> 27)) *% 0x94D049BB133111EB
         z2 ^ (z2 >> 31)
+    }
+}
+
+/// 9-bit candidate bitmask value type (`bits 1..9`, `0x03FE` = `{1..9}`) with `init`, `==`, and `subscript`.
+pub struct DigitMask {
+    pub let bits: u16
+
+    pub init(_ bits: u16)
+    spec { effects no_alloc, no_recursion } {
+        Self(bits: bits & 0x03FE)
+    }
+
+    pub fun full() -> DigitMask
+    spec { effects no_alloc, no_recursion } {
+        Self(bits: 0x03FE)
+    }
+
+    pub operator fun ==(self, _ other: DigitMask) -> bool
+    spec {
+        effects no_alloc, no_recursion
+        ensures result == (self.bits == other.bits)
+    } {
+        self.bits == other.bits
+    }
+
+    pub subscript(self, _ digit: u8) -> bool
+    spec {
+        effects no_alloc, no_recursion
+        requires digit >= 1 && digit <= 9
+    } {
+        (self.bits & ((1 as u16) << (digit as u16))) != 0
     }
 }
 
@@ -37,17 +76,15 @@ pub struct SudokuBoard {
         digit == 0 ? 0 : ((1 as u16) << (digit as u16))
     }
 
-    /// Counts active candidate bits in `mask` across digits `1..9` (branchless, FormalSAT-proven `<= 9`).
+    /// Counts active candidate bits in `mask` across digits `1..9` using hardware `Bits.popcount32` (`i32.popcnt`)!
     pub fun popcount9(_ mask: u16) -> u32
     spec {
         effects no_alloc, no_recursion
         ensures result <= 9
     } {
-        let m: u32 = mask as u32
-        let lo: u32 = ((m >> 1) & 1) + ((m >> 2) & 1) + ((m >> 3) & 1)
-        let mid: u32 = ((m >> 4) & 1) + ((m >> 5) & 1) + ((m >> 6) & 1)
-        let hi: u32 = ((m >> 7) & 1) + ((m >> 8) & 1) + ((m >> 9) & 1)
-        lo + mid + hi
+        let m: u32 = (mask as u32) & 0x03FE
+        let c: u32 = Bits.popcount32(m)
+        c <= 9 ? c : 9
     }
 
     /// Returns `true` iff cell `pos` is empty (`0`) or has no duplicate in its row, column, or 3×3 box.
@@ -91,7 +128,7 @@ pub struct SudokuBoard {
                 flags[pos] = 0
             } else {
                 flags[pos] = 1
-                conflicts += 1
+                conflicts = conflicts +% 1
             }
         }
         conflicts
@@ -179,9 +216,10 @@ suite "FormalSAT-Proven SudokuBoard Invariants" {
             2, 8, 7, 4, 1, 9, 6, 3, 5,
             3, 4, 5, 2, 8, 6, 1, 7, 9
         ]
-        var flags = Span<u8>(capacity: 81)
+        var flags = Span<u8>(stack: 81)
         let c0: u32 = sudoku_conflict_mask(g, mut flags)
         let solved0: bool = sudoku_is_solved(g)
+        let fullMask: DigitMask = .full()
 
         // Introduce a box-only conflict in top-right box (row 0 col 6 = 9 -> set row 1 col 7 = 9 too)
         g[16] = 9
@@ -192,5 +230,6 @@ suite "FormalSAT-Proven SudokuBoard Invariants" {
         solved0 && c0 == 0 && bad_box && !solved1 && c1 >= 2 && flags[16] == 1 && flags[6] == 1
             && SudokuBoard.box_index(row: 1, col: 7) == 2
             && SudokuBoard.popcount9(0x03FE) == 9
+            && fullMask == DigitMask(0x03FE) && fullMask[9]
     }
 }

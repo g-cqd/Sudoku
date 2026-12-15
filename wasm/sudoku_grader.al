@@ -1,3 +1,4 @@
+// style:disable:file lint naming_convention, file_length, cyclomatic_complexity -- C-ABI WASM exports & 6-tier grader
 draft mod aemi.sudoku.grader
 
 native fun SudokuBoard__box_index(row: usize, col: usize) -> usize
@@ -8,32 +9,29 @@ native fun SudokuBoard__popcount9(_ mask: u16) -> u32
 ///   Tier 1: Naked Singles | Tier 2: Hidden Singles | Tier 3: Pointing & Claiming
 ///   Tier 4: Naked & Hidden Pairs | Tier 5: X-Wing & XY-Wing | Tier 6: Bifurcation (T&E)
 pub struct SudokuGrader {
-    fun first_digit(_ mask: u16) -> u8 {
-        for d in 1..10 { if (mask & SudokuBoard__digit_bit(d as u8)) != 0 { return d as u8 } }
-        0
+    private fun first_digit(_ mask: u16) -> u8 {
+        mask == 0 ? 0 : (Bits.trailingZeros32(mask as u32) as u8)
     }
 
-    fun unit_cell(kind: u8, unit: usize, idx: usize) -> usize {
+    private fun unit_cell(kind: u8, unit: usize, idx: usize) -> usize {
         switch kind {
-            case 0 { unit * 9 + idx }
-            case 1 { idx * 9 + unit }
-            default { ((unit / 3) * 3 + (idx / 3)) * 9 + ((unit % 3) * 3 + (idx % 3)) }
+            case 0 { (unit *% 9) +% idx }
+            case 1 { (idx *% 9) +% unit }
+            default { (((unit / 3) *% 3 +% (idx / 3)) *% 9) +% ((unit % 3) *% 3 +% (idx % 3)) }
         }
     }
 
-    fun peers_see(_ a: usize, _ b: usize) -> bool {
+    private fun peers_see(_ a: usize, _ b: usize) -> bool {
         if a == b { return false }
-        let ra: usize = a / 9; let ca: usize = a % 9
-        let rb: usize = b / 9; let cb: usize = b % 9
+        let ra: usize = a / 9
+        let ca: usize = a % 9
+        let rb: usize = b / 9
+        let cb: usize = b % 9
         ra == rb || ca == cb || ((ra / 3) == (rb / 3) && (ca / 3) == (cb / 3))
     }
 
-    fun popcount_low9(_ mask: u16) -> u32 {
-        let m: u32 = mask as u32
-        let a: u32 = (m & 1) + ((m >> 1) & 1) + ((m >> 2) & 1)
-        let b: u32 = ((m >> 3) & 1) + ((m >> 4) & 1) + ((m >> 5) & 1)
-        let c: u32 = ((m >> 6) & 1) + ((m >> 7) & 1) + ((m >> 8) & 1)
-        a + b + c
+    private fun popcount_low9(_ mask: u16) -> u32 {
+        Bits.popcount32((mask as u32) & 0x01FF)
     }
 
     fun place_and_prune(pos: usize, digit: u8, mut grid: Span<u8>, mut cands: Span<u16>) -> bool {
@@ -42,9 +40,9 @@ pub struct SudokuGrader {
         let r: usize = pos / 9; let c: usize = pos % 9
         let b: usize = SudokuBoard__box_index(row: r, col: c)
         for i in 0..9 {
-            let rp: usize = r * 9 + i
+            let rp: usize = r *% 9 + i
             if grid[rp] == 0 { cands[rp] = cands[rp] & inv; if cands[rp] == 0 { return false } }
-            let cp: usize = i * 9 + c
+            let cp: usize = i *% 9 + c
             if grid[cp] == 0 { cands[cp] = cands[cp] & inv; if cands[cp] == 0 { return false } }
             let bp: usize = SudokuGrader.unit_cell(kind: 2, unit: b, idx: i)
             if grid[bp] == 0 { cands[bp] = cands[bp] & inv; if cands[bp] == 0 { return false } }
@@ -93,7 +91,7 @@ pub struct SudokuGrader {
     fun prune_line_outside_box(is_row: bool, line: usize, box_id: usize, bit: u16, mut cands: Span<u16>) -> bool {
         let inv: u16 = ~bit; var changed: bool = false
         for i in 0..9 {
-            let p: usize = is_row ? (line * 9 + i) : (i * 9 + line)
+            let p: usize = is_row ? (line *% 9 + i) : (i *% 9 + line)
             if SudokuBoard__box_index(row: p / 9, col: p % 9) != box_id && (cands[p] & bit) != 0 {
                 cands[p] = cands[p] & inv; changed = true
             }
@@ -144,7 +142,7 @@ pub struct SudokuGrader {
                     let bit: u16 = SudokuBoard__digit_bit(d as u8)
                     var bm: u16 = 0; var sb: usize = 0
                     for i in 0..9 {
-                        let p: usize = is_row ? (line * 9 + i) : (i * 9 + line)
+                        let p: usize = is_row ? (line *% 9 + i) : (i *% 9 + line)
                         if (cands[p] & bit) != 0 { sb = SudokuBoard__box_index(row: p / 9, col: p % 9); bm |= (1 as u16) << (sb as u16) }
                     }
                     if bm != 0 && (bm & (bm - 1)) == 0 {
@@ -229,7 +227,7 @@ pub struct SudokuGrader {
     fun line_digit_mask(is_row: bool, line: usize, bit: u16, _ cands: Span<u16>) -> u16 {
         var mask: u16 = 0
         for i in 0..9 {
-            let p: usize = is_row ? (line * 9 + i) : (i * 9 + line)
+            let p: usize = is_row ? (line *% 9 + i) : (i *% 9 + line)
             if (cands[p] & bit) != 0 { mask |= (1 as u16) << (i as u16) }
         }
         mask
@@ -241,7 +239,7 @@ pub struct SudokuGrader {
             if (m1 & ((1 as u16) << (cross as u16))) != 0 {
                 for other in 0..9 {
                     if other != l1 && other != l2 {
-                        let p: usize = is_row ? (other * 9 + cross) : (cross * 9 + other)
+                        let p: usize = is_row ? (other *% 9 + cross) : (cross *% 9 + other)
                         if (cands[p] & bit) != 0 { cands[p] = cands[p] & inv; changed = true }
                     }
                 }
@@ -342,7 +340,7 @@ pub struct SudokuGrader {
         }
         let rem: u32 = SudokuGrader.count_empty(work_grid)
         if rem == 0 { return (max_tier << 16) | (score & 0xFFFF) }
-        let early_bonus: u32 = opening_singles < 12 ? ((12 - opening_singles) * 6) : 0
-        (6 << 16) | ((score + 220 + rem * 4 + early_bonus) & 0xFFFF)
+        let early_bonus: u32 = opening_singles < 12 ? ((12 - opening_singles) *% 6) : 0
+        (6 << 16) | ((score + 220 + rem *% 4 + early_bonus) & 0xFFFF)
     }
 }
