@@ -2,7 +2,10 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-AL="${AL_BIN:-$(command -v al || echo "$HOME/Developer/al/.build/debug/al")}"
+AL="${AL_BIN:-$(command -v al || echo "$HOME/Developer/al/.build/out/Products/Debug/al")}"
+if [[ ! -x "$AL" ]]; then
+  AL="$HOME/Developer/al/.build/debug/al"
+fi
 LLVM_BIN="${LLVM_BIN:-/opt/homebrew/opt/llvm@23/bin}"
 if [[ ! -x "$LLVM_BIN/llvm-link" ]]; then
   LLVM_BIN="/opt/homebrew/opt/llvm/bin"
@@ -12,7 +15,8 @@ WASM_LD="${WASM_LD:-$(command -v wasm-ld || echo "$LLVM_BIN/wasm-ld")}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-echo "=== 1. Lint, FormalSAT Verify & Native Test al sources ==="
+echo "=== 1. Format, Lint, FormalSAT Verify & Native Test al sources ==="
+"$AL" format --check "$ROOT/wasm/"
 for src in sudoku_board.al sudoku_grader.al sudoku_solver.al sudoku_gen.al; do
   "$AL" lint "$ROOT/wasm/$src"
 done
