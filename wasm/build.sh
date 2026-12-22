@@ -53,6 +53,7 @@ echo "==> [4/4] Linking minimal standalone sudoku.wasm..."
   --export=sudoku_is_solved \
   --export-memory \
   --gc-sections \
+  --strip-all \
   -O3 \
   "$TMP_DIR/sudoku.o" \
   -o "$ROOT_DIR/sudoku.wasm"
