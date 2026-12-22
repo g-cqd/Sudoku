@@ -98,7 +98,7 @@ pub struct SudokuBoard {
         effects no_alloc, no_recursion
         ensures result <= 9
     } {
-        let m: u32 = (mask as u32) & 0x03FE
+        let m = (mask as u32) & 0x03FE
         let c: u32 = Bits.popcount32(m)
         c <= 9 ? c : 9
     }

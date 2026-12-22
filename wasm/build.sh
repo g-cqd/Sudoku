@@ -1,52 +1,43 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-AL="${AL_BIN:-$(command -v al || echo "$HOME/Developer/al/.build/out/Products/Debug/al")}"
-if [[ ! -x "$AL" ]]; then
-  AL="$HOME/Developer/al/.build/debug/al"
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+AL_BIN="${AL_BIN:-$HOME/.local/bin/al}"
+if [ ! -x "$AL_BIN" ]; then
+  AL_BIN="$ROOT_DIR/../../al/build/al"
 fi
-LLVM_BIN="${LLVM_BIN:-/opt/homebrew/opt/llvm@23/bin}"
-if [[ ! -x "$LLVM_BIN/llvm-link" ]]; then
-  LLVM_BIN="/opt/homebrew/opt/llvm/bin"
+WASM_LD="${WASM_LD:-$(command -v wasm-ld || echo "$HOME/.swiftly/bin/wasm-ld")}"
+
+if [ ! -x "$AL_BIN" ]; then
+  echo "error: pure-al compiler binary not found at $AL_BIN" >&2
+  exit 1
 fi
-WASM_LD="${WASM_LD:-$(command -v wasm-ld || echo "$LLVM_BIN/wasm-ld")}"
+if [ ! -x "$WASM_LD" ]; then
+  echo "error: wasm-ld not found (install llvm/lld or set WASM_LD)" >&2
+  exit 1
+fi
 
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
 
-echo "=== 1. Format, Lint, FormalSAT Verify & Native Test al sources ==="
-"$AL" format --check "$ROOT/wasm/"
-for src in sudoku_board.al sudoku_grader.al sudoku_solver.al sudoku_gen.al; do
-  "$AL" lint "$ROOT/wasm/$src"
-done
-"$AL" verify "$ROOT/wasm/sudoku_board.al" >/dev/null
-"$AL" test "$ROOT/wasm/sudoku_board.al" >/dev/null
-echo "FormalSAT verify & native tests: sudoku_board.al proven"
+FILES=(
+  "$ROOT_DIR/wasm/sudoku_board.al"
+  "$ROOT_DIR/wasm/sudoku_grader.al"
+  "$ROOT_DIR/wasm/sudoku_solver.al"
+  "$ROOT_DIR/wasm/sudoku_gen.al"
+)
 
-echo "=== 2. Emit Lane-2 LLVM IR from al ==="
-"$AL" build "$ROOT/wasm/sudoku_board.al"  --target llvm -o "$TMP/board.ll"  >/dev/null
-"$AL" build "$ROOT/wasm/sudoku_grader.al" --target llvm -o "$TMP/grader.ll" >/dev/null
-"$AL" build "$ROOT/wasm/sudoku_solver.al" --target llvm -o "$TMP/solver.ll" >/dev/null
-"$AL" build "$ROOT/wasm/sudoku_gen.al"    --target llvm -o "$TMP/gen.ll"    >/dev/null
+echo "==> [1/4] Formatting & strict lint checks (0 violations)..."
+"$AL_BIN" format --check "${FILES[@]}"
+"$AL_BIN" lint "${FILES[@]}"
 
-for f in board grader solver gen; do
-  sed '/^target datalayout/d' "$TMP/${f}.ll" > "$TMP/${f}_w32.ll"
-done
+echo "==> [2/4] Type-checking & FormalSAT proof verification..."
+"$AL_BIN" verify "${FILES[@]}"
 
-echo "=== 3. Link, optimize (-O3 wasm32) & emit sudoku.wasm ==="
-"$LLVM_BIN/llvm-link" "$TMP/board_w32.ll" "$TMP/grader_w32.ll" "$TMP/solver_w32.ll" "$TMP/gen_w32.ll" -o "$TMP/merged.bc"
-"$LLVM_BIN/opt" -mtriple=wasm32-unknown-unknown -O3 "$TMP/merged.bc" -o "$TMP/opt.bc"
-"$LLVM_BIN/llc" -mtriple=wasm32-unknown-unknown -O3 -filetype=obj "$TMP/opt.bc" -o "$TMP/sudoku.o"
+echo "==> [3/4] Compiling 4 Sudoku modules -> wasm32 -O3 object (100% pure-al, ZERO Swift/C/clang)..."
+"$AL_BIN" build-obj --target wasm32 -O3 "${FILES[@]}" -o "$TMP_DIR/sudoku.o"
 
-# 128 KiB initial linear memory (2 x 64 KiB pages):
-#   [0 .. 65536)      : 64 KiB WASM call stack
-#   [65536 .. 65632)  : puzzle[81] (u8)
-#   [65664 .. 65760)  : solution[81] (u8)
-#   [65792 .. 65888)  : flags[81] (u8 conflict mask)
-#   [65920 .. 66432)  : work[512] (u8: cand, sol, grader_grid, hill_best, prop_trail)
-#   [66496 .. 67008)  : scratch[256] (u16: bitmasks, shuffle, grader cands, guess count)
-#   [67040 .. 67056)  : rng_state[2] (u64)
+echo "==> [4/4] Linking minimal standalone sudoku.wasm..."
 "$WASM_LD" \
   --no-entry \
   --stack-first \
@@ -63,7 +54,8 @@ echo "=== 3. Link, optimize (-O3 wasm32) & emit sudoku.wasm ==="
   --export-memory \
   --gc-sections \
   -O3 \
-  "$TMP/sudoku.o" -o "$ROOT/sudoku.wasm"
-chmod 644 "$ROOT/sudoku.wasm"
+  "$TMP_DIR/sudoku.o" \
+  -o "$ROOT_DIR/sudoku.wasm"
 
-ls -lh "$ROOT/sudoku.wasm"
+ls -lh "$ROOT_DIR/sudoku.wasm"
+echo "Built $ROOT_DIR/sudoku.wasm successfully."

@@ -54,7 +54,7 @@ pub struct SudokuSolver {
                 let r: usize = pos / 9
                 let c: usize = pos % 9
                 let b: usize = (r / 3) * 3 + (c / 3)
-                let bit: u16 = ((1 as u32) << (v as u32)) as u16
+                let bit = ((1 as u32) << (v as u32)) as u16
                 if ((scratch[r] | scratch[9 + c] | scratch[18 + b]) & bit) != 0 {
                     return false
                 }
@@ -73,7 +73,7 @@ pub struct SudokuSolver {
         let r: usize = pos / 9
         let c: usize = pos % 9
         let b: usize = (r / 3) * 3 + (c / 3)
-        let used: u32 = (scratch[r] | scratch[9 + c] | scratch[18 + b]) as u32
+        let used = (scratch[r] | scratch[9 + c] | scratch[18 + b]) as u32
         (used ^ 0x03FE) & 0x03FE
     }
 
@@ -142,7 +142,7 @@ pub struct SudokuSolver {
     } {
         // 1. Rows (kind 0)
         for r in 0..9 {
-            let missing: u32 = ((scratch[r] as u32) ^ 0x03FE) & 0x03FE
+            let missing = ((scratch[r] as u32) ^ 0x03FE) & 0x03FE
             if missing == 0 {
                 continue
             }
@@ -175,7 +175,7 @@ pub struct SudokuSolver {
         }
         // 2. Columns (kind 1)
         for c in 0..9 {
-            let missing: u32 = ((scratch[9 + c] as u32) ^ 0x03FE) & 0x03FE
+            let missing = ((scratch[9 + c] as u32) ^ 0x03FE) & 0x03FE
             if missing == 0 {
                 continue
             }
@@ -207,7 +207,7 @@ pub struct SudokuSolver {
         }
         // 3. Boxes (kind 2)
         for b in 0..9 {
-            let missing: u32 = ((scratch[18 + b] as u32) ^ 0x03FE) & 0x03FE
+            let missing = ((scratch[18 + b] as u32) ^ 0x03FE) & 0x03FE
             if missing == 0 {
                 continue
             }
@@ -261,7 +261,7 @@ pub struct SudokuSolver {
         var i: usize = to
         for i > from invariant i >= from && i <= 81 limit i - from {
             i = i - 1
-            let p: usize = trail[i] as usize
+            let p = trail[i] as usize
             if p < 81 {
                 let d: u8 = grid[p]
                 grid[p] = 0
@@ -310,7 +310,7 @@ pub struct SudokuSolver {
                 return found
             }
             if hp < 81 && t_len < 81 {
-                let hd: u8 = scratch[221] as u8
+                let hd = scratch[221] as u8
                 grid[hp] = hd
                 SudokuSolver.place_bit(hp, bit: ((1 as u32) << ((hd as u32) & 31)) as u16, &scratch)
                 trail[t_len] = hp as u8
@@ -400,7 +400,7 @@ pub struct SudokuSolver {
             default { 8 }
         }
         for step in 0..9 {
-            let d: u32 = (((start +% (step *% stride)) % 9) +% 1) as u32
+            let d = (((start +% (step *% stride)) % 9) +% 1) as u32
             let bit: u32 = 1 << (d & 31)
             if (cand & bit) != 0 {
                 grid[pos] = d as u8
@@ -465,7 +465,7 @@ pub struct SudokuSolver {
             return base
         }
         let _ = SudokuSolver.count_solutions(&work_grid, limit: 2, &scratch, &trail)
-        let guesses: u32 = scratch[220] as u32
+        let guesses = scratch[220] as u32
         let extra: u32 = guesses > 1500 ? 45000 : (guesses *% 30)
         let total: u32 = score +% extra
         (6 << 16) | (total > 65000 ? 65000 : total)

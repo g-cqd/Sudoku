@@ -94,7 +94,7 @@ pub struct SudokuGenerator {
             if clues <= target_clues {
                 break
             }
-            let pos: usize = scratch[36 + k] as usize
+            let pos = scratch[36 + k] as usize
             if pos >= 81 {
                 continue
             }
