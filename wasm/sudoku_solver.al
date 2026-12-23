@@ -18,7 +18,6 @@ struct SudokuRng {
 
     private mutating fun next_bounded(_ limit: u64) -> usize
     spec {
-        effects div
         requires limit > 0
     } {
         var m: u64 = 0
@@ -280,7 +279,6 @@ pub struct SudokuSolver {
         found: u32,
     ) -> u32
     spec {
-        effects div
         requires grid.count >= 81 && scratch.count >= 222 && trail.count >= 81 && t_start <= 81
     } {
         var t_len: usize = t_start
@@ -347,7 +345,6 @@ pub struct SudokuSolver {
 
     private static fun solve_dfs(grid: inout Span<u8>, scratch: inout Span<u16>) -> bool
     spec {
-        effects div
         requires grid.count >= 81 && scratch.count >= 27
     } {
         let pos: usize = SudokuSolver.pick_mrv(grid, scratch)
@@ -376,7 +373,6 @@ pub struct SudokuSolver {
     /// Fills `grid` with a uniformly sampled valid completed 9×9 Sudoku solution.
     pub static fun fill_random(grid: inout Span<u8>, scratch: inout Span<u16>, rng_state: inout Span<u64>) -> bool
     spec {
-        effects div
         requires grid.count >= 81 && scratch.count >= 27 && rng_state.count >= 1
     } {
         let pos: usize = SudokuSolver.pick_mrv(grid, scratch)
@@ -423,7 +419,6 @@ pub struct SudokuSolver {
         trail: inout Span<u8>,
     ) -> u32
     spec {
-        effects div
         requires grid.count >= 81 && scratch.count >= 222 && trail.count >= 81
     } {
         if !SudokuSolver.init_masks(grid, &scratch) {
@@ -436,7 +431,6 @@ pub struct SudokuSolver {
     /// Solves `grid` in-place via MRV backtracking (`1` = solved, `0` = unsatisfiable).
     pub static fun solve(grid: inout Span<u8>, scratch: inout Span<u16>) -> u32
     spec {
-        effects div
         requires grid.count >= 81 && scratch.count >= 27
     } {
         if !SudokuSolver.init_masks(grid, &scratch) {
@@ -454,7 +448,6 @@ pub struct SudokuSolver {
         scratch: inout Span<u16>,
     ) -> u32
     spec {
-        effects div
         requires puzzle.count >= 81 && work_grid.count >= 81 && trail.count >= 81 && scratch.count >= 222
     } {
         var cands = Span<u16>(stack: 81)
@@ -480,7 +473,6 @@ pub fun sudoku_count_solutions(
     trail: inout Span<u8>,
 ) -> u32
 spec {
-    effects div
     requires grid.count >= 81 && scratch.count >= 222 && trail.count >= 81
 } {
     SudokuSolver.count_solutions(&grid, limit: limit, &scratch, &trail)
@@ -489,7 +481,6 @@ spec {
 /// WASM export: solves `grid` in-place (`1` = solved, `0` = unsolvable).
 pub fun sudoku_solve(grid: inout Span<u8>, scratch: inout Span<u16>) -> u32
 spec {
-    effects div
     requires grid.count >= 81 && scratch.count >= 27
 } {
     SudokuSolver.solve(&grid, &scratch)
@@ -503,7 +494,6 @@ pub fun sudoku_grade(
     scratch: inout Span<u16>,
 ) -> u32
 spec {
-    effects div
     requires puzzle.count >= 81 && work_grid.count >= 81 && trail.count >= 81 && scratch.count >= 222
 } {
     SudokuSolver.grade_full(puzzle, &work_grid, &trail, &scratch)

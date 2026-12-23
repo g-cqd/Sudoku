@@ -18,22 +18,25 @@ pub struct SplitMix64 {
     private var state: u64
 
     invariant {
-        self.state != 0
+        self.state >= 1
     }
 
-    /// Initializes SplitMix64 from `seed` (mapping `0` to the golden-ratio constant).
+    /// Initializes SplitMix64 from `seed` (mapping `0` to a non-zero seed).
     pub init(_ seed: u64)
     spec { effects no_alloc, no_recursion } {
-        Self(state: seed == 0 ? 0x9E3779B97F4A7C15 : seed)
+        let s: u64 = seed & 0x7FFF_FFFF_FFFF_FFFF
+        SplitMix64(state: s >= 1 ? s : 1)
     }
 
     /// Advances raw SplitMix64 state by the golden-ratio Weyl constant.
+    @budget(maxTraps: 0, maxHeapAllocs: 0)
     pub static fun step(_ state: u64) -> u64
     spec { effects no_alloc, no_recursion } {
         state +% 0x9E3779B97F4A7C15
     }
 
     /// Applies the Stafford Mix13 avalanche finalizer.
+    @budget(maxTraps: 0, maxHeapAllocs: 0)
     pub static fun mix(_ state: u64) -> u64
     spec { effects no_alloc, no_recursion } {
         let z1: u64 = (state ^ (state >> 30)) *% 0xBF58476D1CE4E5B9
@@ -43,20 +46,21 @@ pub struct SplitMix64 {
 }
 
 /// 9-bit candidate bitmask value type (`bits 1..9`, `0x03FE` = `{1..9}`) with
-/// FormalSAT-enforced representation invariant, `@Equatable`, and refined digit subscripting.
-@Equatable
+/// FormalSAT-enforced representation invariant, `@derive(Equatable)`, and refined digit subscripting.
+@derive(Equatable)
 pub struct DigitMask {
     /// Active digit bitset (bit `d` set iff digit `d` in `1..9` is a candidate).
     pub let bits: u16
 
     invariant {
-        (self.bits & 0xFC01) == 0
+        self.bits <= 0x03FE
     }
 
     /// Constructs a sanitized `DigitMask` masking out unused bits `0` and `10..15`.
     pub init(_ bits: u16)
     spec { effects no_alloc, no_recursion } {
-        Self(bits: bits & 0x03FE)
+        let masked: u16 = bits & 0x03FE
+        DigitMask(bits: masked <= 0x03FE ? masked : 0)
     }
 
     /// Returns the full candidate mask `{1..9}` (`0x03FE`).
@@ -66,11 +70,25 @@ pub struct DigitMask {
     }
 
     /// Returns `true` iff `digit` (`1..9`) is present in this candidate set.
-    pub subscript(self, _ digit: NonZeroDigit) -> bool
+    pub fun contains(_ digit: NonZeroDigit) -> bool
     spec { effects no_alloc, no_recursion } {
         (self.bits & ((1 as u16) << (digit as u16))) != 0
     }
+
+    /// Returns `true` iff `digit` (`1..9`) is present in this candidate set (`usize` subscript index).
+    pub subscript(self, _ digit: usize) -> bool
+    spec {
+        effects no_alloc, no_recursion
+        requires digit >= 1 && digit <= 9
+    } {
+        (self.bits & ((1 as u16) << (digit as u16))) != 0
+    }
 }
+
+#assert(reflect.sizeOf(DigitMask) == 8)
+#assert(reflect.hasField(DigitMask, "bits"))
+#assert(reflect.isValueType(DigitMask))
+#assert(reflect.sizeOf(SplitMix64) == 8)
 
 /// Formally verified 9×9 Sudoku bitmask & constraint primitives.
 pub struct SudokuBoard {
@@ -273,6 +291,6 @@ suite "FormalSAT-Proven SudokuBoard Invariants" {
         solved0 && c0 == 0 && bad_box && !solved1 && c1 >= 2 && flags[16] == 1 && flags[6] == 1
             && SudokuBoard.box_index(row: 1, col: 7) == 2
             && SudokuBoard.popcount9(0x03FE) == 9
-            && fullMask == DigitMask(0x03FE) && fullMask[9]
+            && fullMask == DigitMask(0x03FE) && fullMask[9] && fullMask.contains(9)
     }
 }

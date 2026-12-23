@@ -1,13 +1,6 @@
 // style:disable:file lint naming_convention, file_length -- C-ABI WASM exports & calibrated 1-10 generator
 safe mod aemi.sudoku.gen
 
-native "al" fun SplitMix64__step(_ state: u64) -> u64
-native "al" fun SplitMix64__mix(_ state: u64) -> u64
-native "al" fun SudokuGrader__grade_logic(_ puzzle: Span<u8>, work_grid: inout Span<u8>, cands: inout Span<u16>) -> u32
-native "al" fun SudokuSolver__fill_random(grid: inout Span<u8>, scratch: inout Span<u16>, rng_state: inout Span<u64>) -> bool
-native "al" fun SudokuSolver__count_solutions(grid: inout Span<u8>, limit: u32, scratch: inout Span<u16>, trail: inout Span<u8>) -> u32
-native "al" fun SudokuSolver__grade_full(_ puzzle: Span<u8>, work_grid: inout Span<u8>, trail: inout Span<u8>, scratch: inout Span<u16>) -> u32
-
 struct GenRng {
     var state: u64
 
@@ -17,13 +10,12 @@ struct GenRng {
 
     private mutating fun next_bounded(_ limit: u64) -> usize
     spec {
-        effects div
         requires limit > 0
     } {
         var m: u64 = 0
         for true {
-            self.state = SplitMix64__step(self.state)
-            let r: u64 = SplitMix64__mix(self.state) & 0xFFFFFFFF
+            self.state = SplitMix64.step(self.state)
+            let r: u64 = SplitMix64.mix(self.state) & 0xFFFFFFFF
             m = r *% limit
             let lo: u64 = m & 0xFFFFFFFF
             if lo >= limit || lo >= ((0x100000000 -% limit) % limit) {
@@ -40,7 +32,6 @@ struct GenRng {
 pub struct SudokuGenerator {
     private static fun shuffle_order(scratch: inout Span<u16>, rng_state: inout Span<u64>)
     spec {
-        effects div
         requires scratch.count >= 117 && rng_state.count >= 1
     } {
         for i in 0..81 {
@@ -84,7 +75,6 @@ pub struct SudokuGenerator {
         rng_state: inout Span<u64>,
     ) -> u32
     spec {
-        effects div
         requires cand_puzzle.count >= 81 && work_grid.count >= 81 && trail.count >= 81 && scratch.count >= 222 && rng_state.count >= 1
     } {
         SudokuGenerator.shuffle_order(&scratch, &rng_state)
@@ -103,10 +93,10 @@ pub struct SudokuGenerator {
                 continue
             }
             cand_puzzle[pos] = 0
-            let sols: u32 = SudokuSolver__count_solutions(&cand_puzzle, limit: 2, &scratch, &trail)
+            let sols: u32 = SudokuSolver.count_solutions(&cand_puzzle, limit: 2, &scratch, &trail)
             if sols == 1 {
                 if naked_only {
-                    let g: u32 = SudokuGrader__grade_logic(cand_puzzle, &work_grid, &cands)
+                    let g: u32 = SudokuGrader.grade_logic(cand_puzzle, &work_grid, &cands)
                     if (g >> 16) == 1 {
                         clues = clues -% 1
                     } else {
@@ -133,7 +123,6 @@ pub struct SudokuGenerator {
         rng_state: inout Span<u64>,
     ) -> u32
     spec {
-        effects div
         requires cand_puzzle.count >= 81 && sol_grid.count >= 81 && work_grid.count >= 81 && trail.count >= 81 && scratch.count >= 222 && rng_state.count >= 1
     } {
         for i in 0..81 {
@@ -142,7 +131,7 @@ pub struct SudokuGenerator {
         for i in 0..27 {
             scratch[i] = 0
         }
-        let _ = SudokuSolver__fill_random(&sol_grid, &scratch, &rng_state)
+        let _ = SudokuSolver.fill_random(&sol_grid, &scratch, &rng_state)
         for i in 0..81 {
             cand_puzzle[i] = sol_grid[i]
         }
@@ -169,7 +158,6 @@ pub struct SudokuGenerator {
         cur_grade: u32,
     ) -> u32
     spec {
-        effects div
         requires cand_puzzle.count >= 81 && sol_grid.count >= 81 && work_grid.count >= 81 && trail.count >= 81 && scratch.count >= 222 && rng_state.count >= 1
     } {
         var best_g: u32 = cur_grade
@@ -198,7 +186,7 @@ pub struct SudokuGenerator {
                 &scratch,
                 &rng_state,
             )
-            let g: u32 = SudokuSolver__grade_full(cand_puzzle, &work_grid, &trail, &scratch)
+            let g: u32 = SudokuSolver.grade_full(cand_puzzle, &work_grid, &trail, &scratch)
             if g > best_g {
                 best_g = g
                 for i in 0..81 {
@@ -327,7 +315,6 @@ pub struct SudokuGenerator {
         rng_state: inout Span<u64>,
     ) -> u32
     spec {
-        effects div
         requires puzzle.count >= 81 && solution.count >= 81 && scratch.count >= 222 && rng_state.count >= 1
     } {
         let _keep_work: usize = work.count
@@ -357,7 +344,7 @@ pub struct SudokuGenerator {
                 &scratch,
                 &rng_state,
             )
-            var grade: u32 = SudokuSolver__grade_full(cand_puzzle, &work_grid, &trail, &scratch)
+            var grade: u32 = SudokuSolver.grade_full(cand_puzzle, &work_grid, &trail, &scratch)
             if climb > 0 {
                 grade = SudokuGenerator.hill_climb_minimal(
                     steps: climb,
@@ -399,7 +386,6 @@ pub fun sudoku_generate(
     rng_state: inout Span<u64>,
 ) -> u32
 spec {
-    effects div
     requires puzzle.count >= 81 && solution.count >= 81 && scratch.count >= 222 && rng_state.count >= 1
 } {
     SudokuGenerator.generate(

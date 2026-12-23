@@ -112,8 +112,18 @@ const FLAGS_OFFSET = 65792;
 const WORK_OFFSET = 65920;
 const SCRATCH_OFFSET = 66496;
 const RNG_OFFSET = 67040;
+const DESC_BASE = 67200;
 const MIN_DIFFICULTY = 1;
 const MAX_DIFFICULTY = 10;
+
+function spanDesc(slot, ptr, len) {
+  const off = DESC_BASE + slot * 16;
+  const dv = new DataView(wasm.memory.buffer);
+  dv.setUint32(off, ptr, true);
+  dv.setUint32(off + 4, 0, true);
+  dv.setBigUint64(off + 8, BigInt(len), true);
+  return off;
+}
 
 const rt = boot();
 
@@ -158,7 +168,7 @@ function syncValidation() {
   const memPuzzle = new Uint8Array(wasm.memory.buffer, PUZZLE_OFFSET, 81);
   memPuzzle.set(board);
 
-  const conflicts = wasm.sudoku_conflict_mask(PUZZLE_OFFSET, 81n, FLAGS_OFFSET, 81n);
+  const conflicts = wasm.sudoku_conflict_mask(PUZZLE_OFFSET, 81n, spanDesc(0, FLAGS_OFFSET, 81));
   const flagView = new Uint8Array(wasm.memory.buffer, FLAGS_OFFSET, 81);
   const solved = conflicts === 0 && Boolean(wasm.sudoku_is_solved(PUZZLE_OFFSET, 81n));
 
@@ -199,16 +209,11 @@ function generatePuzzle(difficulty) {
   wasm.sudoku_generate(
     diff,
     randomSeed64(),
-    PUZZLE_OFFSET,
-    81n,
-    SOLUTION_OFFSET,
-    81n,
-    WORK_OFFSET,
-    512n,
-    SCRATCH_OFFSET,
-    256n,
-    RNG_OFFSET,
-    2n
+    spanDesc(1, PUZZLE_OFFSET, 81),
+    spanDesc(2, SOLUTION_OFFSET, 81),
+    spanDesc(3, WORK_OFFSET, 512),
+    spanDesc(4, SCRATCH_OFFSET, 256),
+    spanDesc(5, RNG_OFFSET, 2)
   );
 
   const generated = new Uint8Array(wasm.memory.buffer, PUZZLE_OFFSET, 81);
