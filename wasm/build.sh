@@ -22,20 +22,24 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 FILES=(
   "$ROOT_DIR/wasm/sudoku_board.al"
+  "$ROOT_DIR/wasm/sudoku_grader_advanced.al"
   "$ROOT_DIR/wasm/sudoku_grader.al"
   "$ROOT_DIR/wasm/sudoku_solver.al"
   "$ROOT_DIR/wasm/sudoku_gen.al"
+  "$ROOT_DIR/wasm/sudoku_exports.al"
 )
+
+cd "$ROOT_DIR"
 
 echo "==> [1/4] Formatting & strict lint checks (0 violations)..."
 "$AL_BIN" format --check "${FILES[@]}"
 "$AL_BIN" lint "${FILES[@]}"
 
-echo "==> [2/4] Type-checking & FormalSAT proof verification..."
-"$AL_BIN" verify "${FILES[@]}"
+echo "==> [2/4] Type-checking & FormalSAT RUP proof verification..."
+"$AL_BIN" verify --auto wasm/sudoku_exports.al
 
-echo "==> [3/4] Compiling 4 Sudoku modules -> wasm32 -O3 object (100% pure-al, ZERO Swift/C/clang)..."
-"$AL_BIN" build-obj --target wasm32 -O3 "${FILES[@]}" -o "$TMP_DIR/sudoku.o"
+echo "==> [3/4] Compiling 6 proven Sudoku modules -> wasm32 -O3 object (100% pure-al 0.64)..."
+"$AL_BIN" build --auto --emit=obj --target wasm32 -O3 wasm/sudoku_exports.al -o "$TMP_DIR/sudoku.o"
 
 echo "==> [4/4] Linking minimal standalone sudoku.wasm..."
 "$WASM_LD" \

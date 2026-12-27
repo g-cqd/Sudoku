@@ -1,46 +1,24 @@
-// style:disable:file lint naming_convention, file_length -- C-ABI WASM exports & calibrated 1-10 generator
-safe mod aemi.sudoku.gen
-
-struct GenRng {
-    var state: u64
-
-    init(_ seed: u64) {
-        Self(state: seed)
-    }
-
-    private mutating fun next_bounded(_ limit: u64) -> usize
-    spec {
-        requires limit > 0
-    } {
-        var m: u64 = 0
-        for true {
-            self.state = SplitMix64.step(self.state)
-            let r: u64 = SplitMix64.mix(self.state) & 0xFFFFFFFF
-            m = r *% limit
-            let lo: u64 = m & 0xFFFFFFFF
-            if lo >= limit || lo >= ((0x100000000 -% limit) % limit) {
-                break
-            }
-        }
-        (m >> 32) as usize
-    }
-}
-
 /// SOTA 1..10 Difficulty-Calibrated Unique-Solution Sudoku Generator with
 /// Minimal-Space Vicinity Search (Stochastic Hill-Climbing for Levels 9–10).
-/// Uses disjoint `Span<T>(stack: 81)` buffers (zero exclusivity aliasing!).
+proven mod wasm.sudoku_gen
+
+use wasm.sudoku_board
+use wasm.sudoku_grader
+use wasm.sudoku_solver
+
+/// Zero-allocation calibrated Sudoku generator (`levels 1..10`, guaranteed unique solution).
 pub struct SudokuGenerator {
-    private static fun shuffle_order(scratch: inout Span<u16>, rng_state: inout Span<u64>)
+    private static fun shuffleOrder(scratch: inout Span<u16>, rngState: inout Span<u64>)
     spec {
-        requires scratch.count >= 117 && rng_state.count >= 1
+        effects no_alloc, no_recursion
+        requires scratch.count >= 117 && rngState.count >= 1
     } {
         for i in 0..81 {
             scratch[36 + i] = i as u16
         }
-        var rng = GenRng(rng_state[0])
         var rem: usize = 80
-        for rem > 0 invariant rem <= 80 {
-            let j: usize = rng.next_bounded((rem +% 1) as u64)
+        while rem > 0 invariant rem <= 80 limit 80 {
+            let j: usize = SplitMix64.nextBounded((rem +% 1) as u64, &rngState)
             if j <= 80 {
                 let tmp: u16 = scratch[36 + rem]
                 scratch[36 + rem] = scratch[36 + j]
@@ -48,159 +26,136 @@ pub struct SudokuGenerator {
             }
             rem = rem -% 1
         }
-        rng_state[0] = rng.state
     }
 
-    private static fun count_clues(_ grid: Span<u8>) -> u32
+    private static fun countClues(_ grid: Span<u8>) -> u32
     spec {
+        effects no_alloc, no_recursion
         requires grid.count >= 81
+        ensures result <= 81
     } {
         var c: u32 = 0
         for i in 0..81 {
-            if grid[i] != 0 {
-                c = c +% 1
-            }
+            if grid[i] != 0 { c = c +% 1 }
         }
-        c
+        c <= 81 ? c : 81
     }
 
-    /// Digs clues from `cand_puzzle` down to `target_clues` while proving strict uniqueness (`sols == 1`).
-    private static fun dig_existing(
-        target_clues: u32,
-        naked_only: bool,
-        cand_puzzle: inout Span<u8>,
-        work_grid: inout Span<u8>,
+    private static fun tryRemoveCell(
+        pos: usize,
+        nakedOnly: bool,
+        candPuzzle: inout Span<u8>,
+        workGrid: inout Span<u8>,
+        cands: inout Span<u16>,
         trail: inout Span<u8>,
         scratch: inout Span<u16>,
-        rng_state: inout Span<u64>,
+    ) -> bool
+    spec {
+        effects no_alloc
+        requires pos < 81 && candPuzzle.count >= 81 && workGrid.count >= 81 && cands.count >= 81 && trail.count >= 81 && scratch.count >= 222
+    } {
+        let backup: u8 = candPuzzle[pos]
+        if backup == 0 { return false }
+        candPuzzle[pos] = 0
+        if SudokuSolver.countSolutions(&candPuzzle, limit: 2, &scratch, &trail) != 1 {
+            candPuzzle[pos] = backup
+            return false
+        }
+        if nakedOnly && (SudokuGrader.gradeLogic(candPuzzle, &workGrid, &cands) >> 16) != 1 {
+            candPuzzle[pos] = backup
+            return false
+        }
+        true
+    }
+
+    /// Digs clues from `candPuzzle` down to `targetClues` while proving strict uniqueness (`sols == 1`).
+    private static fun digExisting(
+        targetClues: u32,
+        nakedOnly: bool,
+        candPuzzle: inout Span<u8>,
+        workGrid: inout Span<u8>,
+        trail: inout Span<u8>,
+        scratch: inout Span<u16>,
+        rngState: inout Span<u64>,
     ) -> u32
     spec {
-        requires cand_puzzle.count >= 81 && work_grid.count >= 81 && trail.count >= 81 && scratch.count >= 222 && rng_state.count >= 1
+        effects no_alloc
+        requires candPuzzle.count >= 81 && workGrid.count >= 81 && trail.count >= 81 && scratch.count >= 222 && rngState.count >= 1
     } {
-        SudokuGenerator.shuffle_order(&scratch, &rng_state)
+        SudokuGenerator.shuffleOrder(&scratch, &rngState)
         var cands = Span<u16>(stack: 81)
-        var clues: u32 = SudokuGenerator.count_clues(cand_puzzle)
+        var clues: u32 = SudokuGenerator.countClues(candPuzzle)
         for k in 0..81 {
-            if clues <= target_clues {
-                break
-            }
+            if clues <= targetClues { break }
             let pos = scratch[36 + k] as usize
-            if pos >= 81 {
-                continue
-            }
-            let backup: u8 = cand_puzzle[pos]
-            if backup == 0 {
-                continue
-            }
-            cand_puzzle[pos] = 0
-            let sols: u32 = SudokuSolver.count_solutions(&cand_puzzle, limit: 2, &scratch, &trail)
-            if sols == 1 {
-                if naked_only {
-                    let g: u32 = SudokuGrader.grade_logic(cand_puzzle, &work_grid, &cands)
-                    if (g >> 16) == 1 {
-                        clues = clues -% 1
-                    } else {
-                        cand_puzzle[pos] = backup
-                    }
-                } else {
-                    clues = clues -% 1
-                }
-            } else {
-                cand_puzzle[pos] = backup
+            if pos < 81 && SudokuGenerator.tryRemoveCell(pos: pos, nakedOnly: nakedOnly, &candPuzzle, &workGrid, &cands, &trail, &scratch) {
+                clues = clues -% 1
             }
         }
         clues
     }
 
-    private static fun dig_fresh(
-        target_clues: u32,
-        naked_only: bool,
-        cand_puzzle: inout Span<u8>,
-        sol_grid: inout Span<u8>,
-        work_grid: inout Span<u8>,
+    private static fun digFresh(
+        targetClues: u32,
+        nakedOnly: bool,
+        candPuzzle: inout Span<u8>,
+        solGrid: inout Span<u8>,
+        workGrid: inout Span<u8>,
         trail: inout Span<u8>,
         scratch: inout Span<u16>,
-        rng_state: inout Span<u64>,
+        rngState: inout Span<u64>,
     ) -> u32
     spec {
-        requires cand_puzzle.count >= 81 && sol_grid.count >= 81 && work_grid.count >= 81 && trail.count >= 81 && scratch.count >= 222 && rng_state.count >= 1
+        effects no_alloc
+        requires candPuzzle.count >= 81 && solGrid.count >= 81 && workGrid.count >= 81 && trail.count >= 81 && scratch.count >= 222 && rngState.count >= 1
     } {
-        for i in 0..81 {
-            sol_grid[i] = 0
-        }
-        for i in 0..27 {
-            scratch[i] = 0
-        }
-        let _ = SudokuSolver.fill_random(&sol_grid, &scratch, &rng_state)
-        for i in 0..81 {
-            cand_puzzle[i] = sol_grid[i]
-        }
-        SudokuGenerator.dig_existing(
-            target_clues: target_clues,
-            naked_only: naked_only,
-            &cand_puzzle,
-            &work_grid,
-            &trail,
-            &scratch,
-            &rng_state,
-        )
+        for i in 0..81 { solGrid[i] = 0 }
+        for i in 0..27 { scratch[i] = 0 }
+        let _ = SudokuSolver.fillRandom(&solGrid, &scratch, &rngState)
+        for i in 0..81 { candPuzzle[i] = solGrid[i] }
+        SudokuGenerator.digExisting(targetClues: targetClues, nakedOnly: nakedOnly, &candPuzzle, &workGrid, &trail, &scratch, &rngState)
     }
 
     /// SOTA Vicinity Search / Hill-Climbing in minimal-Sudoku space.
-    private static fun hill_climb_minimal(
+    private static fun hillClimbMinimal(
         steps: usize,
-        cand_puzzle: inout Span<u8>,
-        _ sol_grid: Span<u8>,
-        work_grid: inout Span<u8>,
+        candPuzzle: inout Span<u8>,
+        _ solGrid: Span<u8>,
+        workGrid: inout Span<u8>,
         trail: inout Span<u8>,
         scratch: inout Span<u16>,
-        rng_state: inout Span<u64>,
-        cur_grade: u32,
+        rngState: inout Span<u64>,
+        curGrade: u32,
     ) -> u32
     spec {
-        requires cand_puzzle.count >= 81 && sol_grid.count >= 81 && work_grid.count >= 81 && trail.count >= 81 && scratch.count >= 222 && rng_state.count >= 1
+        effects no_alloc
+        requires candPuzzle.count >= 81 && solGrid.count >= 81 && workGrid.count >= 81 && trail.count >= 81 && scratch.count >= 222 && rngState.count >= 1
     } {
-        var best_g: u32 = cur_grade
-        var best_grid = Span<u8>(stack: 81)
-        for i in 0..81 {
-            best_grid[i] = cand_puzzle[i]
-        }
+        var bestG: u32 = curGrade
+        var bestGrid = Span<u8>(stack: 81)
+        for i in 0..81 { bestGrid[i] = candPuzzle[i] }
         for _ in 0..steps {
-            for i in 0..81 {
-                cand_puzzle[i] = best_grid[i]
-            }
-            var rng = GenRng(rng_state[0])
+            for i in 0..81 { candPuzzle[i] = bestGrid[i] }
             for _ in 0..2 {
-                let p: usize = rng.next_bounded(81)
-                if p < 81 {
-                    cand_puzzle[p] = sol_grid[p]
-                }
+                let p: usize = SplitMix64.nextBounded(81, &rngState)
+                if p < 81 { candPuzzle[p] = solGrid[p] }
             }
-            rng_state[0] = rng.state
-            let _ = SudokuGenerator.dig_existing(
-                target_clues: 17,
-                naked_only: false,
-                &cand_puzzle,
-                &work_grid,
-                &trail,
-                &scratch,
-                &rng_state,
-            )
-            let g: u32 = SudokuSolver.grade_full(cand_puzzle, &work_grid, &trail, &scratch)
-            if g > best_g {
-                best_g = g
-                for i in 0..81 {
-                    best_grid[i] = cand_puzzle[i]
-                }
+            let _ = SudokuGenerator.digExisting(targetClues: 17, nakedOnly: false, &candPuzzle, &workGrid, &trail, &scratch, &rngState)
+            let g: u32 = SudokuSolver.gradeFull(candPuzzle, &workGrid, &trail, &scratch)
+            if g > bestG {
+                bestG = g
+                for i in 0..81 { bestGrid[i] = candPuzzle[i] }
             }
         }
-        for i in 0..81 {
-            cand_puzzle[i] = best_grid[i]
-        }
-        best_g
+        for i in 0..81 { candPuzzle[i] = bestGrid[i] }
+        bestG
     }
 
-    static fun target_clues_for(_ level: u32) -> u32 {
+    private static fun targetCluesFor(_ level: u32) -> u32
+    spec {
+        effects no_alloc, no_recursion
+        ensures result >= 17 && result <= 48
+    } {
         switch level {
             case 1 { 48 }
             case 2 { 43 }
@@ -210,12 +165,15 @@ pub struct SudokuGenerator {
             case 6 { 29 }
             case 7 { 27 }
             case 8 { 24 }
-            case 9 { 17 }
             default { 17 }
         }
     }
 
-    static fun target_score_for(_ level: u32) -> u32 {
+    private static fun targetScoreFor(_ level: u32) -> u32
+    spec {
+        effects no_alloc, no_recursion
+        ensures result >= 33 && result <= 5000
+    } {
         switch level {
             case 1 { 33 }
             case 2 { 46 }
@@ -230,22 +188,41 @@ pub struct SudokuGenerator {
         }
     }
 
-    static fun min_tier_for(_ level: u32) -> u32 {
+    private static fun minTierFor(_ level: u32) -> u32
+    spec {
+        effects no_alloc, no_recursion
+        ensures result >= 1 && result <= 6
+    } {
         switch level {
             case 1 { 1 }
-            case 2 { 2 }
-            case 3 { 2 }
-            case 4 { 2 }
-            case 5 { 3 }
-            case 6 { 3 }
+            case 2..=4 { 2 }
+            case 5..=6 { 3 }
             case 7 { 4 }
             case 8 { 5 }
-            case 9 { 6 }
             default { 6 }
         }
     }
 
-    static fun attempts_for(_ level: u32) -> usize {
+    private static fun maxTierFor(_ level: u32) -> u32
+    spec {
+        effects no_alloc, no_recursion
+        ensures result >= 1 && result <= 6
+    } {
+        switch level {
+            case 1 { 1 }
+            case 2..=4 { 2 }
+            case 5 { 3 }
+            case 6 { 4 }
+            case 7 { 5 }
+            default { 6 }
+        }
+    }
+
+    private static fun attemptsFor(_ level: u32) -> usize
+    spec {
+        effects no_alloc, no_recursion
+        ensures result >= 1 && result <= 14
+    } {
         switch level {
             case 1 { 1 }
             case 2 { 3 }
@@ -260,7 +237,11 @@ pub struct SudokuGenerator {
         }
     }
 
-    static fun climb_steps_for(_ level: u32) -> usize {
+    private static fun climbStepsFor(_ level: u32) -> usize
+    spec {
+        effects no_alloc, no_recursion
+        ensures result <= 10
+    } {
         switch level {
             case 9 { 6 }
             case 10 { 10 }
@@ -268,20 +249,8 @@ pub struct SudokuGenerator {
         }
     }
 
-    static fun max_tier_for(_ level: u32) -> u32 {
-        switch level {
-            case 1 { 1 }
-            case 2 { 2 }
-            case 3 { 2 }
-            case 4 { 2 }
-            case 5 { 3 }
-            case 6 { 4 }
-            case 7 { 5 }
-            default { 6 }
-        }
-    }
-
-    static fun match_loss(level: u32, grade: u32) -> u32 {
+    private static fun matchLoss(level: u32, grade: u32) -> u32
+    spec { effects no_alloc, no_recursion } {
         let tier: u32 = grade >> 16
         let score: u32 = grade & 0xFFFF
         if level == 10 {
@@ -289,17 +258,13 @@ pub struct SudokuGenerator {
             let val: u32 = bonus +% score
             return val >= 100000 ? 0 : (100000 - val)
         }
-        let want_min: u32 = SudokuGenerator.min_tier_for(level)
-        let want_max: u32 = SudokuGenerator.max_tier_for(level)
-        let want_s: u32 = SudokuGenerator.target_score_for(level)
+        let wantMin: u32 = SudokuGenerator.minTierFor(level)
+        let wantMax: u32 = SudokuGenerator.maxTierFor(level)
+        let wantS: u32 = SudokuGenerator.targetScoreFor(level)
         var penalty: u32 = 0
-        if tier < want_min {
-            penalty = penalty +% (want_min - tier) *% 450
-        }
-        if tier > want_max {
-            penalty = penalty +% (tier - want_max) *% 700
-        }
-        let ds: u32 = score >= want_s ? (score - want_s) : (want_s - score)
+        if tier < wantMin { penalty = penalty +% (wantMin - tier) *% 450 }
+        if tier > wantMax { penalty = penalty +% (tier - wantMax) *% 700 }
+        let ds: u32 = score >= wantS ? (score - wantS) : (wantS - score)
         penalty +% ds
     }
 
@@ -312,89 +277,65 @@ pub struct SudokuGenerator {
         solution: inout Span<u8>,
         work: inout Span<u8>,
         scratch: inout Span<u16>,
-        rng_state: inout Span<u64>,
+        rngState: inout Span<u64>,
     ) -> u32
     spec {
-        requires puzzle.count >= 81 && solution.count >= 81 && scratch.count >= 222 && rng_state.count >= 1
+        effects no_alloc
+        requires puzzle.count >= 81 && solution.count >= 81 && scratch.count >= 222 && rngState.count >= 1
     } {
-        let _keep_work: usize = work.count
+        let _keepWork: usize = work.count
         let lv: u32 = level < 1 ? 1 : (level > 10 ? 10 : level)
-        let target_clues: u32 = SudokuGenerator.target_clues_for(lv)
-        let naked_only: bool = lv == 1
-        let max_tries: usize = SudokuGenerator.attempts_for(lv)
-        let climb: usize = SudokuGenerator.climb_steps_for(lv)
-        rng_state[0] = seed == 0 ? 0x9E3779B97F4A7C15 : seed
+        let targetClues: u32 = SudokuGenerator.targetCluesFor(lv)
+        let nakedOnly: bool = lv == 1
+        let maxTries: usize = SudokuGenerator.attemptsFor(lv)
+        let climb: usize = SudokuGenerator.climbStepsFor(lv)
+        rngState[0] = seed == 0 ? 0x9E37_79B9_7F4A_7C15 : seed
 
-        var cand_puzzle = Span<u8>(stack: 81)
-        var sol_grid = Span<u8>(stack: 81)
-        var work_grid = Span<u8>(stack: 81)
+        var candPuzzle = Span<u8>(stack: 81)
+        var solGrid = Span<u8>(stack: 81)
+        var workGrid = Span<u8>(stack: 81)
         var trail = Span<u8>(stack: 81)
-        var best_loss: u32 = 0x7FFFFFFF
-        var best_grade: u32 = 0
-        var best_clues: u32 = 81
+        var bestLoss: u32 = 0x7FFF_FFFF
+        var bestGrade: u32 = 0
+        var bestClues: u32 = 81
 
-        for _ in 0..max_tries {
-            let _ = SudokuGenerator.dig_fresh(
-                target_clues: target_clues,
-                naked_only: naked_only,
-                &cand_puzzle,
-                &sol_grid,
-                &work_grid,
-                &trail,
-                &scratch,
-                &rng_state,
-            )
-            var grade: u32 = SudokuSolver.grade_full(cand_puzzle, &work_grid, &trail, &scratch)
+        for _ in 0..maxTries {
+            let _ = SudokuGenerator.digFresh(targetClues: targetClues, nakedOnly: nakedOnly, &candPuzzle, &solGrid, &workGrid, &trail, &scratch, &rngState)
+            var grade: u32 = SudokuSolver.gradeFull(candPuzzle, &workGrid, &trail, &scratch)
             if climb > 0 {
-                grade = SudokuGenerator.hill_climb_minimal(
-                    steps: climb,
-                    &cand_puzzle,
-                    sol_grid,
-                    &work_grid,
-                    &trail,
-                    &scratch,
-                    &rng_state,
-                    cur_grade: grade,
-                )
+                grade = SudokuGenerator.hillClimbMinimal(steps: climb, &candPuzzle, solGrid, &workGrid, &trail, &scratch, &rngState, curGrade: grade)
             }
-            let loss: u32 = SudokuGenerator.match_loss(level: lv, grade: grade)
-            if loss < best_loss {
-                best_loss = loss
-                best_grade = grade
-                best_clues = SudokuGenerator.count_clues(cand_puzzle)
+            let loss: u32 = SudokuGenerator.matchLoss(level: lv, grade: grade)
+            if loss < bestLoss {
+                bestLoss = loss
+                bestGrade = grade
+                bestClues = SudokuGenerator.countClues(candPuzzle)
                 for i in 0..81 {
-                    puzzle[i] = cand_puzzle[i]
-                    solution[i] = sol_grid[i]
+                    puzzle[i] = candPuzzle[i]
+                    solution[i] = solGrid[i]
                 }
-                if lv < 10 && loss <= 25 {
-                    break
-                }
+                if lv < 10 && loss <= 25 { break }
             }
         }
-        (best_clues << 24) | best_grade
+        (bestClues << 24) | bestGrade
     }
 }
 
-/// WASM export: generates a calibrated, strictly unique-solution Sudoku for `level` (`1..10`).
-pub fun sudoku_generate(
-    level: u32,
-    seed: u64,
-    puzzle: inout Span<u8>,
-    solution: inout Span<u8>,
-    work: inout Span<u8>,
-    scratch: inout Span<u16>,
-    rng_state: inout Span<u64>,
-) -> u32
-spec {
-    requires puzzle.count >= 81 && solution.count >= 81 && scratch.count >= 222 && rng_state.count >= 1
-} {
-    SudokuGenerator.generate(
-        level: level,
-        seed: seed,
-        &puzzle,
-        &solution,
-        &work,
-        &scratch,
-        &rng_state,
-    )
+test "SudokuGenerator generates verified unique-solution puzzles across Easy, Medium & Hard" {
+    var puzzle = Span<u8>(stack: 81)
+    var solution = Span<u8>(stack: 81)
+    var work = Span<u8>(stack: 81)
+    var trail = Span<u8>(stack: 81)
+    var scratch = Span<u16>(stack: 222)
+    var rng = Span<u64>(stack: 1)
+
+    let levels: Span<u32> = [1, 5, 8]
+    for lv in levels {
+        let meta: u32 = SudokuGenerator.generate(level: lv, seed: 2026 +% (lv as u64), &puzzle, &solution, &work, &scratch, &rng)
+        expect((meta >> 24) >= 17 && (meta >> 24) <= 48 && SudokuBoard.isSolved(solution))
+        for i in 0..81 { work[i] = puzzle[i] }
+        expect(SudokuSolver.countSolutions(&work, limit: 2, &scratch, &trail) == 1)
+        for i in 0..81 { work[i] = puzzle[i] }
+        expect(SudokuSolver.solve(&work, &scratch) == 1 && SudokuBoard.isSolved(work))
+    }
 }

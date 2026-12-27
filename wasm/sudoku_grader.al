@@ -1,83 +1,62 @@
-// style:disable:file lint naming_convention, file_length, cyclomatic_complexity -- C-ABI WASM exports & 6-tier grader
-safe mod aemi.sudoku.grader
-
-native fun SudokuBoard__box_index(row: usize, col: usize) -> usize
-native fun SudokuBoard__digit_bit(_ digit: u8) -> u16
-native fun SudokuBoard__popcount9(_ mask: u16) -> u32
-
-/// SOTA Human-Technique Sudoku Grader (Pelánek 2014 / HoDoKu / Sudoku Explainer):
+/// SOTA 6-Tier Human-Technique Sudoku Grader (Pelánek 2014 / HoDoKu / Sudoku Explainer).
 ///   Tier 1: Naked Singles | Tier 2: Hidden Singles | Tier 3: Pointing & Claiming
 ///   Tier 4: Naked & Hidden Pairs | Tier 5: X-Wing & XY-Wing | Tier 6: Bifurcation (T&E)
+proven mod wasm.sudoku_grader
+
+use wasm.sudoku_board
+use wasm.sudoku_grader_advanced
+
+/// Formally verified, zero-allocation 6-tier human-technique Sudoku grader.
 pub struct SudokuGrader {
-    private static fun first_digit(_ mask: u16) -> u8 {
+    private static fun firstDigit(_ mask: u16) -> u8
+    spec {
+        effects no_alloc, no_recursion
+        ensures result <= 32
+    } {
         mask == 0 ? 0 : (Bits.trailingZeros32(mask as u32) as u8)
     }
 
-    private static fun unit_cell(kind: u8, unit: usize, idx: usize) -> usize
+    private static fun prunePeer(_ p: usize, inv: u16, _ grid: Span<u8>, cands: inout Span<u16>) -> bool
     spec {
-        requires unit < 9 && idx < 9
-        ensures result < 81
+        effects no_alloc, no_recursion
+        requires p < 81 && grid.count >= 81 && cands.count >= 81
     } {
-        switch kind {
-            case 0 { unit * 9 + idx }
-            case 1 { idx * 9 + unit }
-            default { ((unit / 3) * 3 + (idx / 3)) * 9 + ((unit % 3) * 3 + (idx % 3)) }
+        if grid[p] != 0 {
+            return true
         }
+        cands[p] = cands[p] & inv
+        cands[p] != 0
     }
 
-    private static fun peers_see(_ a: usize, _ b: usize) -> bool {
-        if a == b {
-            return false
-        }
-        let ra: usize = a / 9
-        let ca: usize = a % 9
-        let rb: usize = b / 9
-        let cb: usize = b % 9
-        ra == rb || ca == cb || ((ra / 3) == (rb / 3) && (ca / 3) == (cb / 3))
-    }
-
-    private static fun popcount_low9(_ mask: u16) -> u32 {
-        Bits.popcount32((mask as u32) & 0x01FF)
-    }
-
-    static fun place_and_prune(pos: usize, digit: u8, grid: inout Span<u8>, cands: inout Span<u16>) -> bool
+    private static fun placeAndPrune(pos: usize, digit: u8, grid: inout Span<u8>, cands: inout Span<u16>) -> bool
     spec {
-        requires pos < 81 && grid.count >= 81 && cands.count >= 81
+        effects no_alloc, no_recursion
+        requires pos < 81 && digit <= 9 && grid.count >= 81 && cands.count >= 81
     } {
         grid[pos] = digit
         cands[pos] = 0
-        let inv: u16 = ~SudokuBoard__digit_bit(digit)
+        let inv: u16 = ~SudokuBoard.digitBit(digit)
         let r: usize = pos / 9
         let c: usize = pos % 9
         let b: usize = (r / 3) * 3 + (c / 3)
         for i in 0..9 {
-            let rp: usize = r * 9 + i
-            if grid[rp] == 0 {
-                cands[rp] = cands[rp] & inv
-                if cands[rp] == 0 {
-                    return false
-                }
+            if !SudokuGrader.prunePeer(r * 9 + i, inv: inv, grid, &cands) {
+                return false
             }
-            let cp: usize = i * 9 + c
-            if grid[cp] == 0 {
-                cands[cp] = cands[cp] & inv
-                if cands[cp] == 0 {
-                    return false
-                }
+            if !SudokuGrader.prunePeer(i * 9 + c, inv: inv, grid, &cands) {
+                return false
             }
-            let bp: usize = SudokuGrader.unit_cell(kind: 2, unit: b, idx: i)
-            if grid[bp] == 0 {
-                cands[bp] = cands[bp] & inv
-                if cands[bp] == 0 {
-                    return false
-                }
+            let bp: usize = SudokuGraderAdvanced.unitCell(kind: 2, unit: b, idx: i)
+            if !SudokuGrader.prunePeer(bp, inv: inv, grid, &cands) {
+                return false
             }
         }
         true
     }
 
-    static fun init_state(_ puzzle: Span<u8>, grid: inout Span<u8>, cands: inout Span<u16>) -> bool
+    private static fun initState(_ puzzle: Span<u8>, grid: inout Span<u8>, cands: inout Span<u16>) -> bool
     spec {
+        effects no_alloc, no_recursion
         requires puzzle.count >= 81 && grid.count >= 81 && cands.count >= 81
     } {
         for i in 0..81 {
@@ -86,11 +65,14 @@ pub struct SudokuGrader {
         }
         for i in 0..81 {
             let v: u8 = puzzle[i]
+            if v > 9 {
+                return false
+            }
             if v != 0 {
-                if (cands[i] & SudokuBoard__digit_bit(v)) == 0 {
+                if (cands[i] & SudokuBoard.digitBit(v)) == 0 {
                     return false
                 }
-                if !SudokuGrader.place_and_prune(pos: i, digit: v, &grid, &cands) {
+                if !SudokuGrader.placeAndPrune(pos: i, digit: v, &grid, &cands) {
                     return false
                 }
             }
@@ -99,38 +81,53 @@ pub struct SudokuGrader {
     }
 
     /// Tier 1: Naked Single.
-    static fun step_naked_single(grid: inout Span<u8>, cands: inout Span<u16>) -> bool
+    private static fun stepNakedSingle(grid: inout Span<u8>, cands: inout Span<u16>) -> bool
     spec {
+        effects no_alloc, no_recursion
         requires grid.count >= 81 && cands.count >= 81
     } {
         for pos in 0..81 {
-            if grid[pos] == 0 && SudokuBoard__popcount9(cands[pos]) == 1 {
-                return SudokuGrader.place_and_prune(pos: pos, digit: SudokuGrader.first_digit(cands[pos]), &grid, &cands)
+            if grid[pos] == 0 && SudokuBoard.popcount9(cands[pos]) == 1 {
+                let d: u8 = SudokuGrader.firstDigit(cands[pos])
+                if d >= 1 && d <= 9 {
+                    return SudokuGrader.placeAndPrune(pos: pos, digit: d, &grid, &cands)
+                }
             }
         }
         false
     }
 
-    /// Tier 2: Hidden Single across all 27 units.
-    static fun step_hidden_single(grid: inout Span<u8>, cands: inout Span<u16>) -> bool
+    private static fun findSingleInUnit(kind: u8, unit: usize, bit: u16, _ cands: Span<u16>) -> usize
     spec {
+        effects no_alloc, no_recursion
+        requires unit < 9 && cands.count >= 81
+        ensures result <= 81
+    } {
+        var count: u32 = 0
+        var lastPos: usize = 81
+        for idx in 0..9 {
+            let p: usize = SudokuGraderAdvanced.unitCell(kind: kind, unit: unit, idx: idx)
+            if (cands[p] & bit) != 0 {
+                count = count +% 1
+                lastPos = p
+            }
+        }
+        count == 1 ? lastPos : 81
+    }
+
+    /// Tier 2: Hidden Single across all 27 units.
+    private static fun stepHiddenSingle(grid: inout Span<u8>, cands: inout Span<u16>) -> bool
+    spec {
+        effects no_alloc, no_recursion
         requires grid.count >= 81 && cands.count >= 81
     } {
         for kind in 0..3 {
             for unit in 0..9 {
                 for d in 1..10 {
-                    let bit: u16 = SudokuBoard__digit_bit(d as u8)
-                    var count: u32 = 0
-                    var last_pos: usize = 81
-                    for idx in 0..9 {
-                        let p: usize = SudokuGrader.unit_cell(kind: kind as u8, unit: unit, idx: idx)
-                        if (cands[p] & bit) != 0 {
-                            count = count +% 1
-                            last_pos = p
-                        }
-                    }
-                    if count == 1 && last_pos < 81 {
-                        return SudokuGrader.place_and_prune(pos: last_pos, digit: d as u8, &grid, &cands)
+                    let bit: u16 = SudokuBoard.digitBit(d as u8)
+                    let pos: usize = SudokuGrader.findSingleInUnit(kind: kind as u8, unit: unit, bit: bit, cands)
+                    if pos < 81 {
+                        return SudokuGrader.placeAndPrune(pos: pos, digit: d as u8, &grid, &cands)
                     }
                 }
             }
@@ -138,15 +135,16 @@ pub struct SudokuGrader {
         false
     }
 
-    static fun prune_line_outside_box(is_row: bool, line: usize, box_id: usize, bit: u16, cands: inout Span<u16>) -> bool
+    private static fun pruneLineOutsideBox(isRow: bool, line: usize, boxId: usize, bit: u16, cands: inout Span<u16>) -> bool
     spec {
+        effects no_alloc, no_recursion
         requires line < 9 && cands.count >= 81
     } {
         let inv: u16 = ~bit
         var changed: bool = false
         for i in 0..9 {
-            let p: usize = is_row ? (line * 9 + i) : (i * 9 + line)
-            if SudokuBoard__box_index(row: p / 9, col: p % 9) != box_id && (cands[p] & bit) != 0 {
+            let p: usize = isRow ? (line * 9 + i) : (i * 9 + line)
+            if SudokuBoard.boxIndex(row: p / 9, col: p % 9) != boxId && (cands[p] & bit) != 0 {
                 cands[p] = cands[p] & inv
                 changed = true
             }
@@ -154,15 +152,16 @@ pub struct SudokuGrader {
         changed
     }
 
-    static fun prune_box_outside_line(box_id: usize, is_row: bool, line: usize, bit: u16, cands: inout Span<u16>) -> bool
+    private static fun pruneBoxOutsideLine(boxId: usize, isRow: bool, line: usize, bit: u16, cands: inout Span<u16>) -> bool
     spec {
-        requires box_id < 9 && cands.count >= 81
+        effects no_alloc, no_recursion
+        requires boxId < 9 && cands.count >= 81
     } {
         let inv: u16 = ~bit
         var changed: bool = false
         for idx in 0..9 {
-            let p: usize = SudokuGrader.unit_cell(kind: 2, unit: box_id, idx: idx)
-            if (is_row ? (p / 9) : (p % 9)) != line && (cands[p] & bit) != 0 {
+            let p: usize = SudokuGraderAdvanced.unitCell(kind: 2, unit: boxId, idx: idx)
+            if (isRow ? (p / 9) : (p % 9)) != line && (cands[p] & bit) != 0 {
                 cands[p] = cands[p] & inv
                 changed = true
             }
@@ -170,65 +169,76 @@ pub struct SudokuGrader {
         changed
     }
 
-    /// Tier 3a: Pointing Candidates (box -> row/col).
-    static fun step_pointing(cands: inout Span<u16>) -> bool
+    private static fun tryPointingBox(b: usize, bit: u16, cands: inout Span<u16>) -> bool
     spec {
+        effects no_alloc, no_recursion
+        requires b < 9 && cands.count >= 81
+    } {
+        var rm: u16 = 0
+        var cm: u16 = 0
+        var sr: usize = 0
+        var sc: usize = 0
+        for idx in 0..9 {
+            let p: usize = SudokuGraderAdvanced.unitCell(kind: 2, unit: b, idx: idx)
+            if (cands[p] & bit) != 0 {
+                sr = p / 9
+                sc = p % 9
+                rm |= (1 as u16) << (sr as u16)
+                cm |= (1 as u16) << (sc as u16)
+            }
+        }
+        if rm != 0 && (rm & (rm - 1)) == 0 && sr < 9 && SudokuGrader.pruneLineOutsideBox(isRow: true, line: sr, boxId: b, bit: bit, &cands) {
+            return true
+        }
+        cm != 0 && (cm & (cm - 1)) == 0 && sc < 9 && SudokuGrader.pruneLineOutsideBox(isRow: false, line: sc, boxId: b, bit: bit, &cands)
+    }
+
+    /// Tier 3a: Pointing Candidates (box -> row/col).
+    private static fun stepPointing(cands: inout Span<u16>) -> bool
+    spec {
+        effects no_alloc, no_recursion
         requires cands.count >= 81
     } {
         for b in 0..9 {
             for d in 1..10 {
-                let bit: u16 = SudokuBoard__digit_bit(d as u8)
-                var rm: u16 = 0
-                var cm: u16 = 0
-                var sr: usize = 0
-                var sc: usize = 0
-                for idx in 0..9 {
-                    let p: usize = SudokuGrader.unit_cell(kind: 2, unit: b, idx: idx)
-                    if (cands[p] & bit) != 0 {
-                        sr = p / 9
-                        sc = p % 9
-                        rm |= (1 as u16) << (sr as u16)
-                        cm |= (1 as u16) << (sc as u16)
-                    }
-                }
-                if rm != 0 && (rm & (rm - 1)) == 0 && sr < 9 {
-                    if SudokuGrader.prune_line_outside_box(is_row: true, line: sr, box_id: b, bit: bit, &cands) {
-                        return true
-                    }
-                }
-                if cm != 0 && (cm & (cm - 1)) == 0 && sc < 9 {
-                    if SudokuGrader.prune_line_outside_box(is_row: false, line: sc, box_id: b, bit: bit, &cands) {
-                        return true
-                    }
+                if SudokuGrader.tryPointingBox(b: b, bit: SudokuBoard.digitBit(d as u8), &cands) {
+                    return true
                 }
             }
         }
         false
+    }
+
+    private static fun tryClaimingLine(isRow: bool, line: usize, bit: u16, cands: inout Span<u16>) -> bool
+    spec {
+        effects no_alloc, no_recursion
+        requires line < 9 && cands.count >= 81
+    } {
+        var bm: u16 = 0
+        var sb: usize = 0
+        for i in 0..9 {
+            let p: usize = isRow ? (line * 9 + i) : (i * 9 + line)
+            if (cands[p] & bit) != 0 {
+                sb = ((p / 9) / 3) * 3 + ((p % 9) / 3)
+                bm |= (1 as u16) << (sb as u16)
+            }
+        }
+        bm != 0 && (bm & (bm - 1)) == 0 && sb < 9
+            && SudokuGrader.pruneBoxOutsideLine(boxId: sb, isRow: isRow, line: line, bit: bit, &cands)
     }
 
     /// Tier 3b: Claiming / Box-Line Reduction (row/col -> box).
-    static fun step_claiming(cands: inout Span<u16>) -> bool
+    private static fun stepClaiming(cands: inout Span<u16>) -> bool
     spec {
+        effects no_alloc, no_recursion
         requires cands.count >= 81
     } {
         for axis in 0..2 {
-            let is_row: bool = axis == 0
+            let isRow: bool = axis == 0
             for line in 0..9 {
                 for d in 1..10 {
-                    let bit: u16 = SudokuBoard__digit_bit(d as u8)
-                    var bm: u16 = 0
-                    var sb: usize = 0
-                    for i in 0..9 {
-                        let p: usize = is_row ? (line * 9 + i) : (i * 9 + line)
-                        if (cands[p] & bit) != 0 {
-                            sb = ((p / 9) / 3) * 3 + ((p % 9) / 3)
-                            bm |= (1 as u16) << (sb as u16)
-                        }
-                    }
-                    if bm != 0 && (bm & (bm - 1)) == 0 && sb < 9 {
-                        if SudokuGrader.prune_box_outside_line(box_id: sb, is_row: is_row, line: line, bit: bit, &cands) {
-                            return true
-                        }
+                    if SudokuGrader.tryClaimingLine(isRow: isRow, line: line, bit: SudokuBoard.digitBit(d as u8), &cands) {
+                        return true
                     }
                 }
             }
@@ -236,224 +246,9 @@ pub struct SudokuGrader {
         false
     }
 
-    static fun prune_pair_in_unit(
-        kind: u8,
-        unit: usize,
-        skip_a: usize,
-        skip_b: usize,
-        pm: u16,
-        cands: inout Span<u16>,
-    ) -> bool
+    private static fun countEmpty(_ grid: Span<u8>) -> u32
     spec {
-        requires unit < 9 && cands.count >= 81
-    } {
-        let inv: u16 = ~pm
-        var changed: bool = false
-        for idx in 0..9 {
-            if idx != skip_a && idx != skip_b {
-                let p: usize = SudokuGrader.unit_cell(kind: kind, unit: unit, idx: idx)
-                if (cands[p] & pm) != 0 {
-                    cands[p] = cands[p] & inv
-                    changed = true
-                }
-            }
-        }
-        changed
-    }
-
-    /// Tier 4a: Naked Pairs across all 27 units.
-    static fun step_naked_pair(cands: inout Span<u16>) -> bool
-    spec {
-        requires cands.count >= 81
-    } {
-        for kind in 0..3 {
-            for unit in 0..9 {
-                for i in 0..8 {
-                    let mi: u16 = cands[SudokuGrader.unit_cell(kind: kind as u8, unit: unit, idx: i)]
-                    if SudokuBoard__popcount9(mi) == 2 {
-                        for j in (i + 1)..9 {
-                            if cands[SudokuGrader.unit_cell(kind: kind as u8, unit: unit, idx: j)] == mi {
-                                if SudokuGrader.prune_pair_in_unit(kind: kind as u8, unit: unit, skip_a: i, skip_b: j, pm: mi, &cands) {
-                                    return true
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        false
-    }
-
-    static fun unit_digit_pos_mask(kind: u8, unit: usize, bit: u16, _ cands: Span<u16>) -> u16
-    spec {
-        requires unit < 9 && cands.count >= 81
-    } {
-        var m: u16 = 0
-        for idx in 0..9 {
-            if (cands[SudokuGrader.unit_cell(kind: kind, unit: unit, idx: idx)] & bit) != 0 {
-                m |= (1 as u16) << (idx as u16)
-            }
-        }
-        m
-    }
-
-    static fun restrict_hidden_pair(kind: u8, unit: usize, pos_mask: u16, pair_bits: u16, cands: inout Span<u16>) -> bool
-    spec {
-        requires unit < 9 && cands.count >= 81
-    } {
-        var changed: bool = false
-        for idx in 0..9 {
-            if (pos_mask & ((1 as u16) << (idx as u16))) != 0 {
-                let p: usize = SudokuGrader.unit_cell(kind: kind, unit: unit, idx: idx)
-                if (cands[p] & ~pair_bits) != 0 {
-                    cands[p] = cands[p] & pair_bits
-                    changed = true
-                }
-            }
-        }
-        changed
-    }
-
-    /// Tier 4b: Hidden Pairs across all 27 units.
-    static fun step_hidden_pair(cands: inout Span<u16>) -> bool
-    spec {
-        requires cands.count >= 81
-    } {
-        for kind in 0..3 {
-            for unit in 0..9 {
-                for d1 in 1..9 {
-                    let b1: u16 = SudokuBoard__digit_bit(d1 as u8)
-                    let m1: u16 = SudokuGrader.unit_digit_pos_mask(kind: kind as u8, unit: unit, bit: b1, cands)
-                    if SudokuGrader.popcount_low9(m1) == 2 {
-                        for d2 in (d1 + 1)..10 {
-                            let b2: u16 = SudokuBoard__digit_bit(d2 as u8)
-                            if SudokuGrader.unit_digit_pos_mask(kind: kind as u8, unit: unit, bit: b2, cands) == m1 {
-                                if SudokuGrader.restrict_hidden_pair(kind: kind as u8, unit: unit, pos_mask: m1, pair_bits: b1 | b2, &cands) {
-                                    return true
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        false
-    }
-
-    static fun line_digit_mask(is_row: bool, line: usize, bit: u16, _ cands: Span<u16>) -> u16
-    spec {
-        requires line < 9 && cands.count >= 81
-    } {
-        var mask: u16 = 0
-        for i in 0..9 {
-            let p: usize = is_row ? (line * 9 + i) : (i * 9 + line)
-            if (cands[p] & bit) != 0 {
-                mask |= (1 as u16) << (i as u16)
-            }
-        }
-        mask
-    }
-
-    static fun apply_x_wing_elims(is_row: bool, l1: usize, l2: usize, m1: u16, bit: u16, cands: inout Span<u16>) -> bool
-    spec {
-        requires cands.count >= 81
-    } {
-        let inv: u16 = ~bit
-        var changed: bool = false
-        for cross in 0..9 {
-            if (m1 & ((1 as u16) << (cross as u16))) != 0 {
-                for other in 0..9 {
-                    if other != l1 && other != l2 {
-                        let p: usize = is_row ? (other * 9 + cross) : (cross * 9 + other)
-                        if (cands[p] & bit) != 0 {
-                            cands[p] = cands[p] & inv
-                            changed = true
-                        }
-                    }
-                }
-            }
-        }
-        changed
-    }
-
-    /// Tier 5a: X-Wing across rows and columns.
-    static fun step_x_wing(cands: inout Span<u16>) -> bool
-    spec {
-        requires cands.count >= 81
-    } {
-        for axis in 0..2 {
-            let is_row: bool = axis == 0
-            for d in 1..10 {
-                let bit: u16 = SudokuBoard__digit_bit(d as u8)
-                for l1 in 0..8 {
-                    let m1: u16 = SudokuGrader.line_digit_mask(is_row: is_row, line: l1, bit: bit, cands)
-                    if SudokuGrader.popcount_low9(m1) == 2 {
-                        for l2 in (l1 + 1)..9 {
-                            if SudokuGrader.line_digit_mask(is_row: is_row, line: l2, bit: bit, cands) == m1 {
-                                if SudokuGrader.apply_x_wing_elims(is_row: is_row, l1: l1, l2: l2, m1: m1, bit: bit, &cands) {
-                                    return true
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        false
-    }
-
-    static fun apply_xy_wing_elims(w1: usize, w2: usize, z_bit: u16, cands: inout Span<u16>) -> bool
-    spec {
-        requires cands.count >= 81
-    } {
-        let inv: u16 = ~z_bit
-        var changed: bool = false
-        for target in 0..81 {
-            if target != w1 && target != w2 && (cands[target] & z_bit) != 0 {
-                if SudokuGrader.peers_see(target, w1) && SudokuGrader.peers_see(target, w2) {
-                    cands[target] = cands[target] & inv
-                    changed = true
-                }
-            }
-        }
-        changed
-    }
-
-    /// Tier 5b: XY-Wing (bivalue pivot AB seeing bivalue wings AC and BC -> prune C from common peers).
-    static fun step_xy_wing(cands: inout Span<u16>) -> bool
-    spec {
-        requires cands.count >= 81
-    } {
-        for pivot in 0..81 {
-            let mp: u16 = cands[pivot]
-            if SudokuBoard__popcount9(mp) != 2 {
-                continue
-            }
-            for w1 in 0..81 {
-                if !SudokuGrader.peers_see(pivot, w1) {
-                    continue
-                }
-                let m1: u16 = cands[w1]
-                if SudokuBoard__popcount9(m1) != 2 || SudokuBoard__popcount9(mp & m1) != 1 {
-                    continue
-                }
-                let z_bit: u16 = m1 & ~mp
-                let needed_w2: u16 = (mp & ~m1) | z_bit
-                for w2 in (w1 + 1)..81 {
-                    if cands[w2] == needed_w2 && SudokuGrader.peers_see(pivot, w2) {
-                        if SudokuGrader.apply_xy_wing_elims(w1: w1, w2: w2, z_bit: z_bit, &cands) {
-                            return true
-                        }
-                    }
-                }
-            }
-        }
-        false
-    }
-
-    static fun count_empty(_ grid: Span<u8>) -> u32
-    spec {
+        effects no_alloc, no_recursion
         requires grid.count >= 81
         ensures result <= 81
     } {
@@ -466,57 +261,60 @@ pub struct SudokuGrader {
         n <= 81 ? n : 81
     }
 
-    static fun step_hierarchy(grid: inout Span<u8>, cands: inout Span<u16>) -> u32
+    private static fun stepHierarchy(grid: inout Span<u8>, cands: inout Span<u16>) -> u32
     spec {
+        effects no_alloc, no_recursion
         requires grid.count >= 81 && cands.count >= 81
+        ensures result <= 5
     } {
-        if SudokuGrader.step_naked_single(&grid, &cands) {
+        if SudokuGrader.stepNakedSingle(&grid, &cands) {
             return 1
         }
-        if SudokuGrader.step_hidden_single(&grid, &cands) {
+        if SudokuGrader.stepHiddenSingle(&grid, &cands) {
             return 2
         }
-        if SudokuGrader.step_pointing(&cands) || SudokuGrader.step_claiming(&cands) {
+        if SudokuGrader.stepPointing(&cands) || SudokuGrader.stepClaiming(&cands) {
             return 3
         }
-        if SudokuGrader.step_naked_pair(&cands) || SudokuGrader.step_hidden_pair(&cands) {
+        if SudokuGraderAdvanced.stepNakedPair(&cands) || SudokuGraderAdvanced.stepHiddenPair(&cands) {
             return 4
         }
-        if SudokuGrader.step_x_wing(&cands) || SudokuGrader.step_xy_wing(&cands) {
+        if SudokuGraderAdvanced.stepXWing(&cands) || SudokuGraderAdvanced.stepXYWing(&cands) {
             return 5
         }
         0
     }
 
-    /// Grades `puzzle` across Tiers 1..5; on stall returns `(6 << 16) | score` with `work_grid`
+    /// Grades `puzzle` across Tiers 1..5; on stall returns `(6 << 16) | score` with `workGrid`
     /// holding the residual stalled grid for exact propagation-guided T&E guess counting.
-    pub static fun grade_logic(_ puzzle: Span<u8>, work_grid: inout Span<u8>, cands: inout Span<u16>) -> u32
+    pub static fun gradeLogic(_ puzzle: Span<u8>, workGrid: inout Span<u8>, cands: inout Span<u16>) -> u32
     spec {
-        requires puzzle.count >= 81 && work_grid.count >= 81 && cands.count >= 81
+        effects no_alloc, no_recursion
+        requires puzzle.count >= 81 && workGrid.count >= 81 && cands.count >= 81
     } {
-        if !SudokuGrader.init_state(puzzle, &work_grid, &cands) {
+        if !SudokuGrader.initState(puzzle, &workGrid, &cands) {
             return 0
         }
-        var max_tier: u32 = 1
+        var maxTier: u32 = 1
         var score: u32 = 0
-        var opening_singles: u32 = 0
-        var hit_hard: bool = false
+        var openingSingles: u32 = 0
+        var hitHard: bool = false
         for _ in 0..280 {
-            if SudokuGrader.count_empty(work_grid) == 0 {
-                return (max_tier << 16) | (score & 0xFFFF)
+            if SudokuGrader.countEmpty(workGrid) == 0 {
+                return (maxTier << 16) | (score & 0xFFFF)
             }
-            let t: u32 = SudokuGrader.step_hierarchy(&work_grid, &cands)
+            let t: u32 = SudokuGrader.stepHierarchy(&workGrid, &cands)
             if t == 0 {
                 break
             }
-            if t > max_tier {
-                max_tier = t
+            if t > maxTier {
+                maxTier = t
             }
-            if t == 1 && !hit_hard {
-                opening_singles = opening_singles +% 1
+            if t == 1 && !hitHard {
+                openingSingles = openingSingles +% 1
             }
             if t >= 3 {
-                hit_hard = true
+                hitHard = true
             }
             let pts: u32 = switch t {
                 case 1 { 1 }
@@ -527,11 +325,30 @@ pub struct SudokuGrader {
             }
             score = score +% pts
         }
-        let rem: u32 = SudokuGrader.count_empty(work_grid)
+        let rem: u32 = SudokuGrader.countEmpty(workGrid)
         if rem == 0 {
-            return (max_tier << 16) | (score & 0xFFFF)
+            return (maxTier << 16) | (score & 0xFFFF)
         }
-        let early_bonus: u32 = opening_singles < 12 ? ((12 - opening_singles) *% 6) : 0
-        (6 << 16) | ((score +% 220 +% rem *% 4 +% early_bonus) & 0xFFFF)
+        let earlyBonus: u32 = openingSingles < 12 ? ((12 - openingSingles) *% 6) : 0
+        (6 << 16) | ((score +% 220 +% rem *% 4 +% earlyBonus) & 0xFFFF)
     }
+}
+
+test "SudokuGrader classifies easy Tier-1 and hard Tier-6 puzzles" {
+    let easy: Span<u8> = [
+        5, 3, 0, 0, 7, 0, 0, 0, 0, 6, 0, 0, 1, 9, 5, 0, 0, 0, 0, 9, 8, 0, 0, 0, 0, 6, 0,
+        8, 0, 0, 0, 6, 0, 0, 0, 3, 4, 0, 0, 8, 0, 3, 0, 0, 1, 7, 0, 0, 0, 2, 0, 0, 0, 6,
+        0, 6, 0, 0, 0, 0, 2, 8, 0, 0, 0, 0, 4, 1, 9, 0, 0, 5, 0, 0, 0, 0, 8, 0, 0, 7, 9,
+    ]
+    var work = Span<u8>(stack: 81)
+    var cands = Span<u16>(stack: 81)
+    let gEasy: u32 = SudokuGrader.gradeLogic(easy, &work, &cands)
+    expect((gEasy >> 16) <= 2 && SudokuBoard.isSolved(work))
+    let hard: Span<u8> = [
+        8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 6, 0, 0, 0, 0, 0, 0, 7, 0, 0, 9, 0, 2, 0, 0,
+        0, 5, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 4, 5, 7, 0, 0, 0, 0, 0, 1, 0, 0, 0, 3, 0,
+        0, 0, 1, 0, 0, 0, 0, 6, 8, 0, 0, 8, 5, 0, 0, 0, 1, 0, 0, 9, 0, 0, 0, 0, 4, 0, 0,
+    ]
+    let gHard: u32 = SudokuGrader.gradeLogic(hard, &work, &cands)
+    expect((gHard >> 16) == 6 && (gHard & 0xFFFF) >= 220)
 }
